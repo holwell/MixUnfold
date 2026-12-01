@@ -45,6 +45,18 @@ final class OrientationPolicy {
         return embedded || windowingMode == 101;
     }
 
+    /** BOOT_COMPLETED: restore a valid ROM pair only if it differs from
+     *  the global settings. The ROM uses FREE=0/LOCKED=1 for the saved
+     *  mode, but accelerometer_rotation=0 means locked in Settings.System. */
+    static boolean needsBootRestore(int savedMode, int savedRotation,
+                                    int autoRotate, int activeRotation) {
+        if ((savedMode != 0 && savedMode != 1) || savedRotation < 0 || savedRotation > 3) {
+            return false;
+        }
+        int activeMode = autoRotate != 0 ? 0 : 1;
+        return savedMode != activeMode || savedRotation != activeRotation;
+    }
+
     private OrientationPolicy() {
     }
 }

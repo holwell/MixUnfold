@@ -507,6 +507,25 @@ PACKAGE_REPLACED 刷新路径）后重启；"系统框架"作用域在 LSPosed �
     有 `splitMinWidth=800.0` 且竖屏照样分栏，酷安的规则根本不经系统表；
     ③ 客户端 organizer 队列、3 s 空容器超时等异步边界真实存在，但 trace
     显示它们不是这几秒的主因（app 主线程时间几乎都在等窗口锁）。
+- **E5（开机补用当前屏旋转锁，cetus）**：`DisplayRotation` 的构造期
+  `updateRotationMode()` 只在内外屏缓存与各自保存值不一致时调用
+  `setUserRotation()`，没有比较实际生效的全局 `accelerometer_rotation` /
+  `user_rotation`；首次折叠通知若未能应用（例如主显示尚未就绪），合盖开机
+  可沿用另一块屏的全局设置。重新折叠或在外屏再开旋转锁会重新走原厂路径。
+  - E5 hook `WindowManagerService.systemReady()`，在 `DisplayFoldController`
+    的 handler 上一次性接收 `BOOT_COMPLETED`（首次解锁后，模块私有配置
+    可读），强制重读总开关；只在引擎开启、折叠态已知时处理默认显示。
+  - 用引擎自身的 getter 读取当前屏的模式和角度，与全局系统设置比较；
+    值有效且不一致才走 `DisplayRotation.setUserRotation(int, int)`；在同一
+    折叠态下调用 `updateSettings()` 回读，再请求 WMS 更新旋转，不依赖可能
+    被折叠标记抑制的异步观察者。选屏和 setter 与折叠回调同线程并持 WMS 锁，
+    不直接写另一屏、不模拟折叠事件、不加轮询。原厂异步观察者与折叠切换
+    重叠时的竞争不在此修复范围内。
+  - `OrientationPolicyTest` 覆盖开机模式/角度不一致、已同步与无效值。
+    真机验收：分别设置外屏锁定、内屏自动旋转，在内屏关机，关机后合盖再
+    开机（避免系统提前应用外屏设置）。首次解锁后不碰控制中心，核对外屏
+    模式；展开确认内屏仍自动旋转。外屏关机再展开开机做反向验证。记录
+    `E5 reapplied ...`（仅不一致时产生）与 `dumpsys window`。
 - **总开关语义**：关 → `isEnabled()` 恢复 false → 引擎休眠、全机原厂
   （允许表文件残留但引擎不读，无行为影响）。
 - **已知限制（排除清单变更需重启才完美应用，机主标记待修）**：引擎在
@@ -526,8 +545,7 @@ PACKAGE_REPLACED 刷新路径）后重启；"系统框架"作用域在 LSPosed �
   第 10 节 W2 时代的 `restoreStockOrientation`：把 `info.screenOrientation`
   /`mOrientation` 写回原厂值，该实现仍在引擎模式的回退代码里可复用）；
   新装应用监听 PACKAGE_ADDED 增量同步。选择器自身的应用列表已实时刷新
-  （onResume 重查 + 安装/替换/卸载广播）。外屏 LOCKED 对在折叠事件时
-  应用，开机即折叠的场景需一次折叠循环生效。
+  （onResume 重查 + 安装/替换/卸载广播）。
 - **侦察记录**：`MiuiStubUtil` 与引擎策略不在 services.jar（在
   miui-services.jar / miui-framework），`TaskSnapshot` 类在 system_server
   类加载器不可解析（W5 按名挂钩的原因）；引擎模式下 `systemContext()`

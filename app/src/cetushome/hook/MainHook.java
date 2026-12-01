@@ -1,13 +1,18 @@
 package cetushome.hook;
 
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -1460,6 +1465,113 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /**
+     * E5 — reapply the current screen's saved lock once after boot. The
+     * first fold callback can precede default-display setup, and the ROM's
+     * constructor only applies its stored pairs when its per-screen cache
+     * changes, not when the active (global) settings differ.
+     */
+    private static void hookBootRotationRestore(XC_LoadPackage.LoadPackageParam lpp) {
+        if (!"cetus".equals(Build.DEVICE)) {
+            return;
+        }
+        try {
+            final Class<?> stub = XposedHelpers.findClass(
+                    "com.android.server.wm.MiuiOrientationStub", lpp.classLoader);
+            XposedHelpers.findAndHookMethod("com.android.server.wm.WindowManagerService",
+                    lpp.classLoader, "systemReady", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            if (param.getThrowable() != null) {
+                                return;
+                            }
+                            try {
+                                final Object wms = param.thisObject;
+                                final Context ctx = (Context) XposedHelpers.getObjectField(wms, "mContext");
+                                Object policy = XposedHelpers.getObjectField(wms, "mPolicy");
+                                final Object fold = XposedHelpers.getObjectField(policy, "mDisplayFoldController");
+                                if (fold == null) {
+                                    return;
+                                }
+                                // Same handler as setDeviceFolded: the ROM setter must
+                                // still see the posture that selected the saved pair.
+                                Handler handler = (Handler) XposedHelpers.getObjectField(fold, "mHandler");
+                                ctx.registerReceiver(new BroadcastReceiver() {
+                                    @Override public void onReceive(Context context, Intent intent) {
+                                        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+                                            return;
+                                        }
+                                        try {
+                                            ctx.unregisterReceiver(this);
+                                            restoreBootRotation(wms, ctx, fold, stub);
+                                        } catch (Throwable t) {
+                                            log("E5 boot rotation restore skipped: " + t);
+                                        }
+                                    }
+                                }, new IntentFilter(Intent.ACTION_BOOT_COMPLETED), null, handler);
+                            } catch (Throwable t) {
+                                log("E5 boot receiver unavailable: " + t);
+                            }
+                        }
+                    });
+            log("hook E5 ok: per-screen rotation restore after boot");
+        } catch (Throwable t) {
+            log("hook E5 FAILED: " + t);
+        }
+    }
+
+    private static void restoreBootRotation(Object wms, Context ctx, Object fold, Class<?> stub) {
+        // BOOT_COMPLETED runs after first unlock; refresh even if the last
+        // prefs poll just ran while credential-protected prefs were locked.
+        ensureSysCfg();
+        if (!sysCfgReady) {
+            return;
+        }
+        pollCfgIfDue(true);
+        if (!cfgFreeRot || !Boolean.TRUE.equals(XposedHelpers.getStaticObjectField(stub, "IS_FOLD"))) {
+            return;
+        }
+        final Boolean folded;
+        final int savedMode;
+        final int savedRotation;
+        synchronized (XposedHelpers.getObjectField(wms, "mGlobalLock")) {
+            folded = (Boolean) XposedHelpers.getObjectField(fold, "mFolded");
+            if (folded == null) {
+                return; // unknown, not unfolded; let the first ROM fold callback apply it
+            }
+            Object engine = XposedHelpers.callStaticMethod(stub, "get");
+            if (!Boolean.TRUE.equals(XposedHelpers.callMethod(engine, "isEnabled"))) {
+                return;
+            }
+            Object dc = XposedHelpers.callMethod(wms, "getDefaultDisplayContentLocked");
+            Object rotation = XposedHelpers.callMethod(dc, "getDisplayRotation");
+            savedMode = (Integer) XposedHelpers.callMethod(engine,
+                    "getUserRotationModeFromSettings", folded);
+            savedRotation = (Integer) XposedHelpers.callMethod(engine,
+                    "getUserRotationFromSettings", folded);
+            // Read the provider values, not the cache: a SettingsObserver
+            // notification from the user's latest toggle can still be queued.
+            final int currentUser = -2; // UserHandle.USER_CURRENT, same as DisplayRotation
+            int autoRotate = (Integer) XposedHelpers.callStaticMethod(Settings.System.class,
+                    "getIntForUser", ctx.getContentResolver(), Settings.System.ACCELEROMETER_ROTATION,
+                    0, currentUser);
+            int activeRotation = (Integer) XposedHelpers.callStaticMethod(Settings.System.class,
+                    "getIntForUser", ctx.getContentResolver(), Settings.System.USER_ROTATION,
+                    0, currentUser);
+            if (!OrientationPolicy.needsBootRestore(savedMode, savedRotation, autoRotate, activeRotation)) {
+                return;
+            }
+            XposedHelpers.callMethod(rotation, "setUserRotation", savedMode, savedRotation);
+            // Read back into DisplayRotation while the same posture still
+            // holds. The async observer may suppress its own rotation pass
+            // if a boot fold left needUpdateOrientationForFold set.
+            XposedHelpers.callMethod(rotation, "updateSettings");
+        }
+        XposedHelpers.callMethod(wms, "updateRotation", true, false);
+        log("E5 reapplied " + (folded ? "outer" : "inner") + " rotation settings at boot: mode="
+                + savedMode + " rotation=" + savedRotation);
+    }
+
+    /**
      * E1 — parallel-window (embedded / magic-window) rotation bridge, two
      * halves. The E0 engine exempts multi-window records from its write path
      * (ActivityRecord.setOrientation MIUI patch: inMultiWindowMode -> super
@@ -1948,6 +2060,7 @@ public class MainHook implements IXposedHookLoadPackage {
             hookEmbeddingRotation(lpp);
             hookReadPointMask(lpp);
             hookAppearanceMemo(lpp);
+            hookBootRotationRestore(lpp);
             log("system_server: ENGINE MODE active (W1-W5 superseded, not registered)");
             return;
         }
@@ -2297,7 +2410,7 @@ public class MainHook implements IXposedHookLoadPackage {
         if (!sysCfgReady) {
             ensureSysCfg();
         } else {
-            pollCfgIfDue();
+            pollCfgIfDue(false);
         }
         return cfgFreeRot;
     }
@@ -2353,15 +2466,15 @@ public class MainHook implements IXposedHookLoadPackage {
      *  a stat + parse only when the file changed, so 2 calls/s cost less than
      *  any provider query; the dirty flag bypasses the wait when the
      *  platform's watcher works. */
-    private static void pollCfgIfDue() {
+    private static void pollCfgIfDue(boolean force) {
         boolean dirty = HookPrefs.takeDirty();
         long now = SystemClock.uptimeMillis();
-        if (!dirty && now - lastCfgPoll < CFG_POLL_MS) {
+        if (!force && !dirty && now - lastCfgPoll < CFG_POLL_MS) {
             return;
         }
         synchronized (CFG_POLL_LOCK) {
             now = SystemClock.uptimeMillis();
-            if (!dirty && now - lastCfgPoll < CFG_POLL_MS) {
+            if (!force && !dirty && now - lastCfgPoll < CFG_POLL_MS) {
                 return;
             }
             lastCfgPoll = now;

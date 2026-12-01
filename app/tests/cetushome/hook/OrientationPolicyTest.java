@@ -69,6 +69,24 @@ public final class OrientationPolicyTest {
         check("failure defaults close the scope",
                 false, OrientationPolicy.inMaskScope(true, false, 0));
 
+        // --- boot restore: saved WMS mode vs global accelerometer value --
+        check("folded boot reapplies saved lock over stale inner auto-rotate",
+                true, OrientationPolicy.needsBootRestore(1, 0, 1, 0));
+        check("unfolded boot reapplies saved auto-rotate over stale outer lock",
+                true, OrientationPolicy.needsBootRestore(0, 0, 0, 0));
+        check("saved landscape lock restores the angle even if already locked",
+                true, OrientationPolicy.needsBootRestore(1, 3, 0, 0));
+        check("already synced lock needs no write",
+                false, OrientationPolicy.needsBootRestore(1, 3, 0, 3));
+        check("already synced auto-rotate needs no write",
+                false, OrientationPolicy.needsBootRestore(0, 0, 1, 0));
+        check("invalid saved mode is ignored",
+                false, OrientationPolicy.needsBootRestore(2, 0, 0, 0));
+        check("invalid negative saved angle is ignored",
+                false, OrientationPolicy.needsBootRestore(1, -1, 1, 0));
+        check("invalid positive saved angle is ignored",
+                false, OrientationPolicy.needsBootRestore(1, 4, 1, 0));
+
         if (failures > 0) {
             System.out.println(failures + " FAILURE(S)");
             System.exit(1);
