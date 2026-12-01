@@ -87,6 +87,24 @@
 |---|---|---|---|
 | S1 | `NotificationShadeWindowControllerImpl.adjustScreenOrientation`（`hookAllMethods`，避开 State 参数类型耦合） | after | 仅当结果为 PORTRAIT 且 `State.inLargeScreen`（内屏展开）时改写 `mLpChanged.screenOrientation` 为 USER；折叠态外屏锁屏与解锁路径（UNSPECIFIED）一律不改写。总开关 `cetus_home_lockscreen_rot`（默认开），同一轮 `apply()` 内 `applyWindowLayoutParams()` 会把改写后的参数推送上窗 |
 
+第四目标进程 `com.xiaomi.mirror`（小米妙享 mirror 客户端，1.9.6，根因见
+第 17 节）：逻辑整体自包含在 `MilinkFix`，由 `MainHook.handleLoadPackage`
+分发（Xposed 入口类仍是 `cetushome.hook.MainHook`）：
+
+| # | 目标 | 方式 | 效果 |
+|---|---|---|---|
+| M1 | `n5.b#b(m5.e, m5.f)`（`ResourceLockServiceImpl.requireResource` 唯一入口） | before + 回调动态代理 | 把 `args[1]`（`m5.f` 回调）替换为代理：仅当 `a(l5.a)`（onFailed）的 resultCode ∈ {100, 1}（provider 传输层故障）且请求类型 ∈ {`res:channel_wlan_only`, `res:channel_p2p_only`} 时，构造 `l5.a(bizId, Resource(grantedType))` 改调**原回调**的 `b()`（onGranted），mirror 自己的成功逻辑原样执行；其余失败码（含 203 真实拒绝）原样透传。grantedType 映射与 `r2.n#S()` 一致：wlan_only→`res:channel_wlan`（128）、p2p_only→`res:channel_p2p`（32），其他类型完全不干预 |
+| M2 | `p2.M$b#a(l5.a)`（`ResourceLockRequestController` onFailed） | before | **兜底**，仅当 M1 目标类缺失时启用：同样过滤后置 `p2.M.e = grantedType`、调 `r2.d#f(true, 0)`（notifyResult 成功）、`setResult(null)` 跳过原失败逻辑 |
+
+总开关 `cetus_home_milink_fix`（**默认关，opt-in**——并非所有用户环境都
+装有新互联组件 mirror，不开启绝不干预）在每次 hook 命中判断前经
+HookPrefs 实时读取，关闭时所有分支直接放行——面板改动即时生效、无需
+重启 mirror 进程。混淆名仅对 mirror **18.02.01-26.09.10** 验证过；升级后漂移即静默
+降级（只打 `primary target classes not found`，logcat 过滤 `MilinkFix`
+排障）。所有 hook/转换 try/catch 包裹，异常时保持原流程。作用域仅新增
+`com.xiaomi.mirror`，**严禁 hook `com.xiaomi.mi_connect_service`**（见
+第 17 节）。
+
 ## 4. 反向对齐的几何推导
 
 设页宽 `W`（= 屏宽/2）、列宽 `c`、外侧边距 `B`、列数 `n`：
@@ -1066,3 +1084,85 @@ SAF 回调在工作线程读写流，读取限长 64 KiB）。导入成功后取
 
 **Mimosa 预判**：纯 app 侧改动、无新权限与污点汇点（备份解析不流向任何
 exec）；复扫回执待发布后补记。
+
+## 17. 小米妙享资源锁误拒的根因与修复（MilinkFix，1.9.6）
+
+**故障**：iPhone/PC 连接小米妙享桌面后第一次能连，断开→重连必失败：
+`ResourceLockRequestController: requireResource onFailed` →
+`failCode:-101` → `Business-DeviceChannelManager: refuse` →
+`LyraServiceManager: Channel creation failed, reason 15016`。
+
+**根因**（mirror 18.02.01-26.09.10 + mi_connect_service 6.0.456.10，
+Android 13；混淆符号 baksmali 对安装版 APK 核对）：mirror 建通道前需申请
+资源锁 `res:channel_wlan_only` / `res:channel_p2p_only`，经
+`content://com.xiaomi.resource.lock` 的 `require_resources` **同步**问询；
+mi_connect_service 侧
+`com.xiaomi.resource.lock.service.ResourceLockContentProvider#call` 在
+`bundle.getParcelable("resource_call", Call.class)` 处抛 NPE（Android 13
+Parcel 反序列化问题，日志 `ResourceLock-ResourceLockContentProvider:
+call: get call error`），catch 后**固定返回 `call_result = 100`**。mirror
+客户端 `n5.b#b` 收到非 0 的 call_result → 同步回调
+`m5.f.a(l5.a{resultCode=100})` → `p2.M$b.a` → `M.f(false, -101)` → 拒绝
+通道。provider 整体抛异常时，客户端 `m5.g` 重试 500 ms 无响应后同样以
+同步失败码 `1` 收尾——100/1 都是"provider 根本没处理请求"的传输层
+特征码。
+
+**放行不误伤的依据**：真实的策略性拒绝（锁被其他会话占用）走**异步**
+路径——provider 受理时同步返回 `call_result=0`，决策码（如 203）稍后经
+ContentObserver 通知送达。因此同步 100/1 只出现在传输层故障，放行它们
+不会放走真实拒绝。错误码集合 {100, 1} 与 grantedType 映射是**红线**
+（不得扩大/改动），由 `MilinkFixTest` 钉住。
+
+**修复形态**：主 hook M1 在 `n5.b#b` 入口把回调 `args[1]` 换成动态代理；
+代理在 `a(l5.a)`（onFailed）且码 ∈ {100,1}、请求类型匹配时，构造
+`new l5.a(bizId, new Resource(grantedType))` 调**原回调**的 `b()`
+（onGranted）——让 mirror 自己的完整成功逻辑原样执行，模块不写任何
+原厂状态。grantedType 与 `r2.n#S()`（DeviceChannelManager）一致：
+`res:channel_wlan_only → res:channel_wlan`（mediumType 128）、
+`res:channel_p2p_only → res:channel_p2p`（32）；其他类型（如 res:none）
+完全不干预。M2 兜底语义相同、更贴近业务层（见第 3 节表）。所有
+hook/转换 try/catch 包裹，异常时放回原失败流程；回调已是被代理对象时
+不再二次包装（`Proxy.isProxyClass` 防叠加）。
+
+**作用域与开关**：作用域只新增 `com.xiaomi.mirror`。**不 hook
+`com.xiaomi.mi_connect_service`**——provider 侧的 NPE 不修：动互联核心
+进程风险不可控，而本修复只在 mirror 客户端把"provider 没处理成功"
+翻译成"成功"，语义面更小。开关 `cetus_home_milink_fix` **默认关
+（opt-in）**——并非所有用户环境都装有新互联组件 mirror，未开启绝不
+干预；每次命中判断前经 HookPrefs reload 实时读，面板改动即时生效、
+无需重启 mirror（mirror 无 launcher activity，重启它需要 root 手动
+拉起，这是"实时读"选型的直接动因；prefs 不可读时同样按"关"处理）。
+
+**兼容性声明**：混淆名（`n5.b` / `m5.e` / `m5.f` / `l5.a` / `p2.M`字段
+d/e、外层实例字段 b / `r2.d#f(ZI)V` / `Resource#e()` / `new Resource(String)`
+等）仅对 mirror **18.02.01-26.09.10** 验证；mirror 升级后漂移时模块
+静默降级（只打 `primary target classes not found` / `fallback target
+classes not found either`），需按第 3 节表重新 baksmali 定位。排障入口：
+`adb logcat -d | grep MilinkFix`（XposedBridge 与 Log.i 双写，
+loaded / armed / wrapped / HIT / passthrough / 降级六类日志齐全）。
+
+**实机验证**（2026-12-01，cetus / HyperOS V816.0.8.0（Android 13）/
+LSPosed Zygisk，mirror 18.02.01-26.09.10）：
+
+```
+[MilinkFix] armed primary hook: n5.b#b(Lm5/e;Lm5/f;)V
+[MilinkFix] callback wrapped: bizId=mirror reqType=res:channel_wlan_only
+[MilinkFix] HIT: requireResource onFailed code=100 (provider call error) bizId=mirror reqType=res:channel_wlan_only -> onGranted(res:channel_wlan)
+LyraServiceManager: Channel creation success: 11/982C76AC   ← 原必失败场景建链成功
+```
+
+数据正常收发；5 秒空闲自动释放（reason 52014）与 `release_resources`
+走完原厂流程。回归预期：真实拒绝路径出现
+`onFailed code=203 ... passthrough` 属正常；投屏电视与小米互传
+（`milink.service` / `mishare.connectivity` 进程）不经过 `n5.b#b`，
+不受影响。
+
+**集成注意（Xposed API 桩）**：LSPosed 运行时把
+`de.robv.android.xposed.*` 重映射到随机包名（反检测），方法按完整
+描述符（参数 + 返回值）精确匹配——`findAndHookMethod` 运行时返回
+`XC_MethodHook.Unhook` 而非 void，本仓库编译桩本就一致；本次为
+MilinkFix 补了 `XposedHelpers.newInstance(Class, Object...)` 与
+`setObjectField(Object, String, Object)` 两个桩（运行时 LSPosed 同
+签名，桩签名不一致会在运行期以 NoSuchMethodError 形式暴露）。
+`xposedminversion` 随此整合从 82 上调到 **93**（LSPosed 世代 API；
+本模块目标框架即 LSPosed，README 支持范围不变）。

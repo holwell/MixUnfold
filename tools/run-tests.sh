@@ -54,6 +54,10 @@ mkdir -p "$OUT_DIR/shim" "$OUT_DIR/main" "$OUT_DIR/t"
 "$JDK_BIN/javac" --release 8 -encoding UTF-8 -d "$OUT_DIR/shim" \
     app/tests/shim/android/util/Log.java
 
+# MilinkFix (1.9.6) 红线回归：钩子类本体也进 JVM 套件——纯判定辅助
+# (grantedTypeFor/isProviderTransportError/resultCode) 直接被测试调用，编译
+# 需要其运行时依赖 HookPrefs/MixPrefs 与 Xposed 编译桩（桩只编译、测试永不
+# 调用；运行 classpath 上它们就是这些 no-op 桩类）。
 "$JDK_BIN/javac" --release 8 -encoding UTF-8 -cp "$AJ" -d "$OUT_DIR/main" \
     app/src/cetushome/hook/AppearanceMemo.java \
     app/src/cetushome/hook/BackupCodec.java \
@@ -62,7 +66,11 @@ mkdir -p "$OUT_DIR/shim" "$OUT_DIR/main" "$OUT_DIR/t"
     app/src/cetushome/hook/PageParity.java \
     app/src/cetushome/hook/PrefsKeys.java \
     app/src/cetushome/hook/PrefsMigration.java \
-    app/src/cetushome/hook/WidgetSpan.java
+    app/src/cetushome/hook/WidgetSpan.java \
+    app/src/cetushome/hook/MilinkFix.java \
+    app/src/cetushome/hook/HookPrefs.java \
+    app/src/cetushome/hook/MixPrefs.java \
+    $(find app/stubs -name '*.java')
 
 # bash 3.2 (stock macOS /bin/bash) has no mapfile — append in a loop
 TEST_SOURCES=()

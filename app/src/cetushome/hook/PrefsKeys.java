@@ -25,6 +25,10 @@ final class PrefsKeys {
     static final String KEY_LOCK_ROT = "cetus_home_lockscreen_rot";
     static final String KEY_FREE_ROT = "cetus_free_rot";
     static final String KEY_ROT_EXCLUDE = "cetus_free_rot_exclude";
+    /** 小米妙享资源锁重连修复总开关（1.9.6，默认关 opt-in——并非所有用户
+     *  环境都装有新互联组件 mirror；hook 侧每次命中判断前实时读取，面板
+     *  改动即时生效，无需重启 mirror 进程）。 */
+    static final String KEY_MILINK_FIX = "cetus_home_milink_fix";
 
     static final int DEF_COLUMNS = 3;
     static final int DEF_PAD = 120;
@@ -33,6 +37,7 @@ final class PrefsKeys {
     static final int DEF_ALWAYS_PAD = 0;
     static final int DEF_LOCK_ROT = 1;
     static final int DEF_FREE_ROT = 1;
+    static final int DEF_MILINK_FIX = 0;
     static final String DEF_ROT_EXCLUDE = "";
 
     /** Every key the 1.8.x hook read from Settings.System, in a stable order.
@@ -61,6 +66,7 @@ final class PrefsKeys {
             KEY_LOCK_ROT,
             KEY_FREE_ROT,
             KEY_ROT_EXCLUDE,
+            KEY_MILINK_FIX,
     };
 
     static boolean isLegacyKey(String key) {
@@ -82,7 +88,7 @@ final class PrefsKeys {
         return false;
     }
 
-    /** Default for the six int-typed keys; -1 for the string key (callers
+    /** Default for the seven int-typed keys; -1 for the string key (callers
      *  must use DEF_ROT_EXCLUDE there). */
     static int defaultInt(String key) {
         if (KEY_COLUMNS.equals(key)) {
@@ -106,6 +112,9 @@ final class PrefsKeys {
         if (KEY_FREE_ROT.equals(key)) {
             return DEF_FREE_ROT;
         }
+        if (KEY_MILINK_FIX.equals(key)) {
+            return DEF_MILINK_FIX;
+        }
         return -1;
     }
 
@@ -123,7 +132,8 @@ final class PrefsKeys {
             return v == 2 || v == 3;
         }
         if (KEY_PAD_OPT.equals(key) || KEY_ALWAYS_PAD.equals(key)
-                || KEY_LOCK_ROT.equals(key) || KEY_FREE_ROT.equals(key)) {
+                || KEY_LOCK_ROT.equals(key) || KEY_FREE_ROT.equals(key)
+                || KEY_MILINK_FIX.equals(key)) {
             return v == 0 || v == 1;
         }
         if (KEY_PAD_PORT.equals(key) || KEY_PAD_LAND.equals(key)) {

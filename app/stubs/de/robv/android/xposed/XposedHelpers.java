@@ -25,9 +25,13 @@ public final class XposedHelpers {
         return 0L;
     }
 
+    public static void setObjectField(Object obj, String fieldName, Object value) {}
+
     public static Object getObjectField(Object obj, String fieldName) {
         return null;
     }
+
+    public static Object newInstance(Class<?> clazz, Object... args) { return null; }
 
     public static boolean getBooleanField(Object obj, String fieldName) {
         return false;

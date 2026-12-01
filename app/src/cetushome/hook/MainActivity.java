@@ -45,19 +45,21 @@ public class MainActivity extends Activity {
     private static final String KEY_ALWAYS_PAD = MainHook.KEY_ALWAYS_PAD;
     private static final String KEY_LOCK_ROT = MainHook.KEY_LOCK_ROT;
     private static final String KEY_FREE_ROT = MainHook.KEY_FREE_ROT;
+    private static final String KEY_MILINK_FIX = MainHook.KEY_MILINK_FIX;
 
     private int cols = 3, landPages = 3;
     private boolean padOpt = false;
     private boolean alwaysPad = false;
     private boolean lockRot = true;
     private boolean freeRot = true;
+    private boolean milinkFix = false;
 
     private int cPrimary, cSecondary, cAccent;
 
     private TextView colsVal, status;
     private Button excludeEntry;
     // promoted from buildPage locals: an imported backup repaints these
-    private Switch rotSwitch, optSwitch, alwaysPadSwitch, lockSwitch;
+    private Switch rotSwitch, optSwitch, alwaysPadSwitch, lockSwitch, milinkSwitch;
     private Spinner pagesSpinner;
     private SeekBar colsBar;
     /** Guard: refreshUiFromPrefs() repaints widgets without scheduleWrite(). */
@@ -89,6 +91,7 @@ public class MainActivity extends Activity {
         alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
         freeRot = read(KEY_FREE_ROT, 1) == 1;
+        milinkFix = read(KEY_MILINK_FIX, 0) == 1;
 
         setContentView(buildPage());
         updateExcludeCount();
@@ -319,6 +322,44 @@ public class MainActivity extends Activity {
 
         h.addView(makeGap());
 
+        // ---- 小米妙享重连修复 ----------------------------------------------
+        TextView milinkName = new TextView(this);
+        milinkName.setText("小米妙享重连修复");
+        milinkName.setTextColor(cPrimary);
+        milinkName.setTextSize(15);
+        h.addView(milinkName);
+
+        milinkSwitch = new Switch(this);
+        milinkSwitch.setText("妙享资源锁重连修复");
+        milinkSwitch.setTextSize(15);
+        milinkSwitch.setTextColor(cPrimary);
+        milinkSwitch.setChecked(milinkFix);
+        milinkSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
+                if (refreshing) {
+                    return;
+                }
+                milinkFix = checked;
+                scheduleWrite();
+            }
+        });
+        h.addView(milinkSwitch);
+
+        TextView milinkDesc = new TextView(this);
+        milinkDesc.setTextSize(13);
+        milinkDesc.setTextColor(cSecondary);
+        milinkDesc.setPadding(dp(8), dp(2), 0, 0);
+        milinkDesc.setText("iPhone/电脑连接小米妙享后断开、再次连接必失败"
+                + "（Android 13 妙享资源锁服务解析请求失败，误报为拒绝）的修复。"
+                + "只放行该传输故障（错误码 100/1）；锁被其他设备占用等真实"
+                + "拒绝原样保留。默认关闭——未装新互联组件的设备用不到；"
+                + "开启后改动即时生效、无需重启，关闭后下一次连接即恢复原厂"
+                + "行为。仅适配当前妙享版本（18.02.01-26.09.10），妙享大版本"
+                + "更新后若失效会静默放行，logcat 过滤 MilinkFix 可查。");
+        h.addView(milinkDesc);
+
+        h.addView(makeGap());
+
         // ---- 备份与恢复 ------------------------------------------------------
         TextView backupName = new TextView(this);
         backupName.setText("备份与恢复");
@@ -408,7 +449,8 @@ public class MainActivity extends Activity {
                         & SettingsWriter.put(MainActivity.this, KEY_PAD_LAND, padLand)
                         & SettingsWriter.put(MainActivity.this, KEY_LAND_PAGES, landPages)
                         & SettingsWriter.put(MainActivity.this, KEY_LOCK_ROT, lockRot ? 1 : 0)
-                        & SettingsWriter.put(MainActivity.this, KEY_FREE_ROT, freeRot ? 1 : 0);
+                        & SettingsWriter.put(MainActivity.this, KEY_FREE_ROT, freeRot ? 1 : 0)
+                        & SettingsWriter.put(MainActivity.this, KEY_MILINK_FIX, milinkFix ? 1 : 0);
                 if (!ok) {
                     ui.post(new Runnable() {
                         @Override public void run() {
@@ -610,6 +652,7 @@ public class MainActivity extends Activity {
         alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
         freeRot = read(KEY_FREE_ROT, 1) == 1;
+        milinkFix = read(KEY_MILINK_FIX, 0) == 1;
         refreshing = true;
         try {
             if (colsBar != null) {
@@ -632,6 +675,9 @@ public class MainActivity extends Activity {
             }
             if (lockSwitch != null) {
                 lockSwitch.setChecked(lockRot);
+            }
+            if (milinkSwitch != null) {
+                milinkSwitch.setChecked(milinkFix);
             }
             updateExcludeCount();
         } finally {

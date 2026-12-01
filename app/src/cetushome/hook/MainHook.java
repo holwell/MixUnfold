@@ -148,6 +148,19 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * registered app and the folded cover screen is never touched (live
  * per-record fold gate, failures closed to "no rewrite").
  *
+ * A fourth target is com.xiaomi.mirror (小米妙享 mirror client), delegated
+ * wholesale to the self-contained MilinkFix class: on Android 13 the
+ * resource-lock provider fails to parse the request parcel and answers
+ * call_result=100, which mirror reads as a denial — so iPhone/PC reconnects
+ * always fail. MilinkFix converts only the transport-failure codes {100, 1}
+ * on channel-lock requests into the caller's own success path; genuine
+ * denials (async decision, e.g. 203) pass through untouched. Governed by
+ * the "妙享资源锁重连修复" switch (cetus_home_milink_fix, default off —
+ * opt-in, users without the newer interconnect stack never touch mirror —
+ * read live at every hit, applies without restarting mirror). Obfuscated names
+ * are verified only against mirror 18.02.01-26.09.10 and silently degrade
+ * (log-only) on other versions; see MilinkFix and DESIGN.md §17.
+ *
  * Config lives in the module's private SharedPreferences (MixPrefs is the
  * only writer); the hook processes read it through the read-only
  * HookPrefs bridge. Launcher and SystemUI snapshot their keys once per
@@ -177,6 +190,7 @@ public class MainHook implements IXposedHookLoadPackage {
     public static final String KEY_LOCK_ROT = PrefsKeys.KEY_LOCK_ROT;
     public static final String KEY_FREE_ROT = PrefsKeys.KEY_FREE_ROT;
     public static final String KEY_ROT_EXCLUDE = PrefsKeys.KEY_ROT_EXCLUDE;
+    public static final String KEY_MILINK_FIX = PrefsKeys.KEY_MILINK_FIX;
 
     private static Class<?> dcCls;
     private static Class<?> appCls;
@@ -472,6 +486,10 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         if ("com.android.systemui".equals(lpp.packageName)) {
             hookSystemUI(lpp);
+            return;
+        }
+        if ("com.xiaomi.mirror".equals(lpp.packageName)) {
+            MilinkFix.handleLoadPackage(lpp);
             return;
         }
         if (!"com.miui.home".equals(lpp.packageName)) {

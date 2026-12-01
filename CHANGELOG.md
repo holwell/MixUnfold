@@ -4,6 +4,50 @@
 版本历史自 v1.6.2 起（更早无记录）；每个版本的完整改动见
 [GitHub Releases](https://github.com/kirikryu/MixUnfold/releases)。
 
+## [1.9.6] - 2026-12-01
+
+- 新增：**小米妙享重连修复（MilinkFix）**——iPhone/电脑连接小米妙享桌面
+  后断开、再次连接必失败（`requireResource onFailed failCode:-101` →
+  `LyraServiceManager: Channel creation failed, reason 15016`）。根因
+  （mirror 18.02.01-26.09.10 + mi_connect_service 6.0.456.10，Android 13，
+  baksmali 实证）：mirror 建通道前经 `content://com.xiaomi.resource.lock`
+  申请通道资源锁，provider 侧 `ResourceLockContentProvider.call` 在
+  `getParcelable("resource_call")` 处抛 NPE、catch 后固定返回
+  `call_result=100`，mirror 把这个传输层故障同步当成拒绝（provider 抛
+  异常重试 500 ms 无响应的码 1 同理）；真实策略性拒绝（如锁被占用，
+  203）走异步 ContentObserver 通知，不经过该分支。修复为 hook mirror
+  进程内 `n5.b#b`（requireResource 唯一入口）把回调换成动态代理：仅当
+  resultCode ∈ {100, 1} 且请求类型为 `res:channel_wlan_only` /
+  `res:channel_p2p_only` 时改调**原回调**的 onGranted（grantedType 与
+  `r2.n#S()` 的 128/32 对齐，其余类型完全不干预），其余失败码原样透传；
+  另备 `p2.M$b#a` 兜底 hook（主目标缺失时启用）。所有分支 try/catch，
+  异常时保持原厂流程；模块不写任何原厂状态
+- 变更：LSPosed 作用域新增 **小米妙享（`com.xiaomi.mirror`）**——本机
+  LSPosed 2.2.1 实测升级后自动套用新增推荐作用域（若未生效，在 LSPosed
+  手动勾选即可；不需要妙享修复的用户可不勾，其余功能不受影响）；
+  `xposedminversion` 82 → **93**（LSPosed 世代 API，目标框架即
+  LSPosed）；**不 hook `mi_connect_service`**（provider 侧缺陷不修，
+  只在客户端把"没处理成功"翻译成"成功"，作用面更小）
+- 新增：控制面板「小米妙享重连修复」开关（`cetus_home_milink_fix`，
+  **默认关，opt-in**——并非所有用户环境都装有新互联组件 mirror，不开启
+  就绝不干预 mirror；纳入备份）——hook 命中判断前实时读取，改动即时
+  生效、无需重启 mirror 进程，prefs 不可读时也按"关"处理
+- 兼容性：混淆名仅对妙享 `18.02.01-26.09.10` 验证；妙享大版本更新后若
+  失效，模块静默降级只打日志（logcat 过滤 `MilinkFix`），需按 DESIGN
+  §17 的类/方法/字段表重新 baksmali 定位。真机验证（cetus，
+  HyperOS V816.0.8.0 / LSPosed Zygisk）：断开重连建链成功
+  （`HIT: code=100 → onGranted(res:channel_wlan)` →
+  `Channel creation success`），数据正常收发，5 秒空闲自动释放与
+  `release_resources` 走完原厂流程；错误码集合与 grantedType 映射已由
+  JVM 回归钉住
+- 变更（开发）：新增自包含 `MilinkFix`（入口由 `MainHook.handleLoadPackage`
+  分发，逻辑与已验证版本逐行一致）；`XposedHelpers` 编译桩补
+  `newInstance` / `setObjectField`（运行时 LSPosed 同签名）；新配置键
+  `cetus_home_milink_fix` 进 `PrefsKeys.CONFIG_KEYS`（备份白名单，不进
+  1.8.x 迁移清单）；`MilinkFixTest` 钉住错误码集合 {100, 1}、
+  grantedType 映射、null 结果哨兵与开关键表四条红线；`run-tests.sh`
+  编译列表加入 `MilinkFix`/`HookPrefs`/`MixPrefs` 与 Xposed 桩
+
 ## [1.9.5] - 2026-11-25
 
 本版为累积更新：自线上 1.9.1 起的 1.9.2、1.9.3 两版改动一并带出。
