@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private static final String KEY_LOCK_ROT = MainHook.KEY_LOCK_ROT;
     private static final String KEY_FREE_ROT = MainHook.KEY_FREE_ROT;
     private static final String KEY_MILINK_FIX = MainHook.KEY_MILINK_FIX;
+    private static final String KEY_VPAD_OPT = MainHook.KEY_VPAD_OPT;
 
     private int cols = 3, landPages = 3;
     private boolean padOpt = false;
@@ -53,13 +54,15 @@ public class MainActivity extends Activity {
     private boolean lockRot = true;
     private boolean freeRot = true;
     private boolean milinkFix = false;
+    private boolean vpadOpt = false;
 
     private int cPrimary, cSecondary, cAccent;
 
     private TextView colsVal, status;
     private Button excludeEntry;
     // promoted from buildPage locals: an imported backup repaints these
-    private Switch rotSwitch, optSwitch, alwaysPadSwitch, lockSwitch, milinkSwitch;
+    private Switch rotSwitch, optSwitch, alwaysPadSwitch, lockSwitch, milinkSwitch,
+            vpadSwitch;
     private Spinner pagesSpinner;
     private SeekBar colsBar;
     /** Guard: refreshUiFromPrefs() repaints widgets without scheduleWrite(). */
@@ -92,6 +95,7 @@ public class MainActivity extends Activity {
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
         freeRot = read(KEY_FREE_ROT, 1) == 1;
         milinkFix = read(KEY_MILINK_FIX, 0) == 1;
+        vpadOpt = read(KEY_VPAD_OPT, 0) == 1;
 
         setContentView(buildPage());
         updateExcludeCount();
@@ -296,6 +300,35 @@ public class MainActivity extends Activity {
                 + "始终不补（三页为一组，补双数与翻页分组无关）。");
         h.addView(alwaysPadDesc);
 
+        // 上下留白均衡：原厂桌面偏上（竖屏明显、横屏轻微），把图标区在
+        // 「状态栏 ↔ 页面指示器」间垂直居中；与外侧边距优化（横向）互相独立
+        vpadSwitch = new Switch(this);
+        vpadSwitch.setText("上下留白均衡");
+        vpadSwitch.setTextSize(15);
+        vpadSwitch.setTextColor(cPrimary);
+        vpadSwitch.setChecked(vpadOpt);
+        vpadSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
+                if (refreshing) {
+                    return;
+                }
+                vpadOpt = checked;
+                scheduleWrite();
+            }
+        });
+        h.addView(vpadSwitch);
+
+        TextView vpadDesc = new TextView(this);
+        vpadDesc.setTextSize(13);
+        vpadDesc.setTextColor(cSecondary);
+        vpadDesc.setPadding(dp(8), dp(2), 0, 0);
+        vpadDesc.setText("原厂桌面（内外屏横竖屏）整体偏上：状态栏到首行"
+                + "图标太近，末行文字到页面指示器却很远。开启后按实时网格"
+                + "求解顶部留白，两段距离光学均衡（图标重心偏上，整体略下沉）。"
+                + "不改行距、列数与行数；分屏不参与。需在"
+                + "「重启系统桌面」后生效。");
+        h.addView(vpadDesc);
+
         lockSwitch = new Switch(this);
         lockSwitch.setText("锁屏允许横屏");
         lockSwitch.setTextSize(15);
@@ -452,7 +485,8 @@ public class MainActivity extends Activity {
                         & SettingsWriter.put(MainActivity.this, KEY_LAND_PAGES, landPages)
                         & SettingsWriter.put(MainActivity.this, KEY_LOCK_ROT, lockRot ? 1 : 0)
                         & SettingsWriter.put(MainActivity.this, KEY_FREE_ROT, freeRot ? 1 : 0)
-                        & SettingsWriter.put(MainActivity.this, KEY_MILINK_FIX, milinkFix ? 1 : 0);
+                        & SettingsWriter.put(MainActivity.this, KEY_MILINK_FIX, milinkFix ? 1 : 0)
+                        & SettingsWriter.put(MainActivity.this, KEY_VPAD_OPT, vpadOpt ? 1 : 0);
                 if (!ok) {
                     ui.post(new Runnable() {
                         @Override public void run() {
@@ -655,6 +689,7 @@ public class MainActivity extends Activity {
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
         freeRot = read(KEY_FREE_ROT, 1) == 1;
         milinkFix = read(KEY_MILINK_FIX, 0) == 1;
+        vpadOpt = read(KEY_VPAD_OPT, 0) == 1;
         refreshing = true;
         try {
             if (colsBar != null) {
@@ -680,6 +715,9 @@ public class MainActivity extends Activity {
             }
             if (milinkSwitch != null) {
                 milinkSwitch.setChecked(milinkFix);
+            }
+            if (vpadSwitch != null) {
+                vpadSwitch.setChecked(vpadOpt);
             }
             updateExcludeCount();
         } finally {

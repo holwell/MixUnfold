@@ -62,6 +62,7 @@
 | 17 | `ItemInfo.load(Context, Cursor)` | after | 运行时小部件收缩：桌面容器（`container==-100`）条目解析后 `spanX→min(spanX,列数)`、`cellX→min(cellX,列数−spanX)`（仅 X 侧——模块从不改行数，Y 不可能越界）。**不写回数据库**，列数调回原值重启桌面即恢复原始尺寸。根因与数学见第 14 节 |
 | 18 | `MIUIWidgetCompat.createItemInfo(Launcher, Bundle)` | after | MIUI 小部件添加路径 span 归一：选择器 bundle 的 span 按**原厂网格**标注，原生仅在 `getCellCountX()==getCellCountXMin()` 时（"最窄网格，选择器尺寸可信"）用 bundle 原值覆盖——模块把 Min 钉到设置列数使该门恒真，4 列标注的 spanX=4 进入 3 列网格被 `Workspace.acceptDrop`（:1320）直接拒绝（"添加不了"）。钳制返回对象的 `spanX`，覆盖选择器拖出 / 预备 / 替换全部三个调用方（§14 根因三） |
 | 19 | `MIUIWidgetReplaceHandler.canReplace(Bundle, MIUIWidgetBasicInfo)` | before | 更换小部件路径的同一标注错配、且早一重门：`canReplace`（:15-20）要求**旧部件运行时 spanX ≥ 新部件 bundle 标注 spanX**——收窄网格下旧部件显示宽为钳制后的 3、bundle 仍标 4，`3>=4` 恒假 → `replaceWidget abort`（:72-74，在移除旧部件之前返回）→ 更换无声无息不生效（4 列 4≥4 恒过；列数 <4 均触发）。仅当标注 spanX 超出当前列数时按 `WidgetSpan.fitSpanX` 折算后重判，Y 比较与不超界情形完全走原厂语义（§14 根因四） |
+| 20 | `CellLayout.setCellPaddingTop(int)` | before | 上下留白均衡（开关 `cetus_home_vpad_opt`，默认关）：在唯一写入口改参数，实时解 `T_bal = (T0 + 格高 + 手势条上边距 − 图标内容高 − 图标上内边距)/2 + 视觉偏置`，使「状态栏→首行图标」距离 =「末行文字→页面指示器」距离后按屏再加视觉偏置（内屏 8dp / 外屏 14dp，图标块视觉重心偏上，光学居中低于几何居中，机主真机 A/B 观感选定）；横屏竖屏各自求解（原厂各态都偏上，竖屏明显、横屏轻微），分屏与快捷呼叫网格回厂，`mCellHeight<=0`（构造器早期路径）回厂，任何读取失败回厂。根因与推导见 §18 |
 
 表中钩子 4/5/6/7/8/11/12/14/15/16 的方向/模式判定统一经 `modeCtx()`
 取**实时桌面 Activity** 的 configuration（Activity 尚未创建的进程启动早期
@@ -1184,3 +1185,118 @@ MilinkFix 补了 `XposedHelpers.newInstance(Class, Object...)` 与
 签名，桩签名不一致会在运行期以 NoSuchMethodError 形式暴露）。
 `xposedminversion` 随此整合从 82 上调到 **93**（LSPosed 世代 API；
 本模块目标框架即 LSPosed，README 支持范围不变）。
+
+## 18. 上下留白均衡的根因与修正（钩子 20，1.9.8）
+
+**症状**（机主实测）：桌面整体偏上——第一行图标离状态栏太近，末行文字与
+页面指示器之间却空出一大截；竖屏（外屏与内屏竖持）明显，内屏横持轻微。
+机主的目标形态：**状态栏到首行图标的距离 = 末行文字到页面指示器的距离**。
+
+**竖向布局的数学**（桌面 4.39.12 jadx 反编译结论，与实机 HyperOS
+V816.0.8.0 一致）：
+
+- **顶部内边距**：`DeviceConfig.setWorkspaceCellPadding` 经
+  `DimenUtils1X.getDimensionPixelSize` 按屏取 `workspace_cell_padding_top`
+  系列资源（外屏 `_fold`=39dp、内屏竖持 `_fold_in`=42.7dp、内屏横持
+  `_fold_in_land`=20dp；折叠设备再经 `getWorkspaceCellPaddingTopFoldDevice`
+  ——大屏/有搜索栏取上值，外屏无搜索栏取
+  `workspace_cell_padding_top_no_search_bar_fold`=56dp）。存入
+  `sWorkspaceCellPaddingTop` 后，`getWorkspaceCellPaddingTop(Context)` 是
+  唯一读点。Workspace 视图自身在 `drag_layer.xml` 带
+  `paddingTop=status_bar_height`，网格行坐标从状态栏线起笔。
+- **格子尺寸**：`DeviceProfile.calculateCellSize`：
+  格高 = (工作高度 − 行距×(行数−1)) / 行数。网格**精确铺满**到底部内边距
+  线（`calcGridSize` 的工作高度 = 屏高 − 状态栏 − 顶部内边距 − 底部内边距）。
+- **底部内边距的构成**（`loadScreenSize`）：
+  `sWorkspaceCellPaddingBottom = sWorkspaceIndicatorMarginBottom
+  + slide_bar_height + slide_bar_margin_top`，其中
+  `sWorkspaceIndicatorMarginBottom` = dock（热区）栈高。页面指示器就是
+  Workspace 内的 slide bar/seek point 视图（高 `slide_bar_height`，
+  `bottomMargin = sWorkspaceIndicatorMarginBottom`，见 `Workspace` 构造）
+  ——所以**网格底线到指示器顶的距离恰 = `slide_bar_margin_top`**（同一
+  DimenUtils1X 读点：外屏手势导航 40dp/无 24dp、内屏竖持 20dp、内屏横持
+  0dp）。底部余量出厂就是充足的，问题不在它。
+- **格内内容**：`layout/application.xml` 图标布局填满整格
+  （match_parent），`icon_container`（4dp 上内边距 + 图标 + 标题）以
+  **顶部对齐**置于格顶，标题之下不留任何填充。
+
+**根因**：格高按"工作高度÷行数"铺满，而内容顶部对齐——格高超出图标内容
+高（上内边距 4dp + 图标 60dp + 标题边距 + 文字 ≈ 84-90dp）的余量全部堆在
+每格标题下方，末行的堆料直接落在指示器上方——"末行离指示器太远"；顶部
+内边距出厂值小——"贴着状态栏"。竖屏工作高度大、余量大，症状明显；横屏
+工作高度小、余量小，症状轻微但同向（机主实测确认）。原厂从未调过内屏
+竖持形态（原厂内屏桌面只出横屏），这不是模块旋转解锁引入的问题。
+
+**修正：运行时解方程，把图标内容区在 [状态栏线，指示器顶] 区间垂直居中**。
+设原厂顶部内边距 `T0`、格高 `h`、手势条上边距 `mt`、图标内容高
+`c`、图标上内边距 `e`（首行图标框 = 网格顶 + `e`；末行文字底 = 末格顶 +
+`c`；网格几何底线到指示器顶 = `mt`）。上间隙 = `T_bal + e`，下间隙 =
+`T0 + h + mt − T_bal − c`（展开时 n·格高+(n−1)·行距 = 工作高度、
+(n−1)·(格高+行距) 相消——**行数与行距从方程中完全消掉**）。令两段相等：
+
+```
+T_bal = (T0 + h + mt − c − e) / 2
+```
+
+- 横竖屏各自的 `T0/h/mt` 实时取值，各自成立；旋转重过 `setCellPaddingTop`
+  自动重解，无残留。
+- **范围**：横屏竖屏都参与。开发过程反复过两轮：先全方向生效 → 机主
+  反馈横屏图标观感异常后一度回退为仅竖屏 → 最终机主确认横屏下移无不可
+  接受之处，恢复全方向（观感上的"图标变大"来自构图留白变化，图标像素
+  尺寸链路从未被触碰）。
+- 不动行距、列数、行数、底部内边距——只动一个标量，工作高度（`calcGridSize`
+  用原厂 T0 计算）与行坐标的失配 = T_bal−T0，全部体现在透明格子底部跨过
+  指示器带的不可见部分，可见内容恰好均衡。
+- **视觉重心偏置**（机主实测反馈）：几何居中后整体观感仍偏上——图标块
+  视觉重、下方文字轻，光学居中点低于几何居中点。在解值上加偏置，**按屏
+  取值**：内屏 `+8dp`（`VPAD_BIAS_INNER_DP`）、外屏 `+14dp`
+  （`VPAD_BIAS_COVER_DP`）——外屏做过真机 A/B：按字面"上间隙=文字→指示
+  器"校准的 10dp 反而不如 14dp（视觉锚点是 dock 一侧的留白与图标重心，
+  不是指示器圆点），机主观感选定 14。外屏底部搜索栏/dock 区的空档是
+  原厂 chrome，不在本旋钮范围。
+
+**图标与文字的间距（两版尝试均已撤下）**：出厂 `icon_title_margin_top`=
+**0dp**，标题与图标容器之间只靠文字字形 ascent 撑出视觉空隙（机主反馈
+"文字贴着图标太近"）。两版尝试均未通过真机验证：
+
+- **v1 全局 getter**：挂 `LauncherThemeCompatBorderless/Classic
+  .getTitleMarginTop` 加 4dp——该 getter 是全局读点，所有应用抽屉、
+  文件夹等一切标题界面同步变化，波及面超出桌面图标，撤下；
+- **v2 桌面作用域 onMeasure**：挂 `TitleTextView.onMeasure` after，
+  祖先链 3 跳内存在 `CellLayout` 才加 4dp，其余界面放行。机制上自洽
+  （每次测量仅当边距等于原厂值时写入一次，不累加、无布局循环），但真机
+  验证发现**横竖切换数轮后内屏竖屏的修正会丢失**——原厂每次测量都从
+  getter 重写边距，重绑定/折叠切换的时序下自愈修正跟不上重写，机主
+  决定撤下，标题边距维持原厂 0dp。
+
+若未来重启此需求，候选方向：资源层 dimen replacement
+（`icon_title_margin_top`，主题语义正规路径，需在主题 compat 构造前
+生效且处理双屏密度差异）、或 hook 条目绑定路径（`ItemIcon` 尺寸更新处）
+在重绑定后才写入边距。
+
+**实现**（钩子 20）：`CellLayout.setCellPaddingTop(int)` 是顶部内边距的
+**唯一写入口**（构造器 + `onScreenOrientationChanged/onScreenSizeChanged/
+onMultiWindowModeChanged` 三条刷新路径全经 `updateCellPaddingTopNotQuickCall`
+汇入，无外部调用方），before 改参数即可覆盖全部生命周期。输入全部运行时
+读取：`T0`=方法原参数；`h`=本 CellLayout 的 `mCellHeight` 字段（三条刷新
+路径都在调用前刚赋新值）；`mt`=`DimenUtils1X.getDimensionPixelSize(ctx,
+"slide_bar_margin_top")`（与原厂 B 的构成同函数同上下文，保证一致）；
+`c`= `icon_padding_top` + `LauncherIconSizeProvider.getLauncherIconHeight()`
++ `LauncherThemeCompat.getTitleMarginTop()` + 文字 `workspace_icon_text_size`
+的 FontMetrics bottom−top；`e`=`icon_padding_top`。
+
+**门控**：开关 `cetus_home_vpad_opt`（默认关，纯观感 opt-in）；分屏
+（`DeviceConfig.isInMultiWindowMode()`）与快捷呼叫网格
+（`isQuickCallCellLayout()`）回厂；`mCellHeight<=0`（构造器早期路径，网格
+未测量）回厂，随后的刷新路径自动补上均衡值；任何读取失败回厂（观感功能
+绝不破坏布局）。面板开关属桌面布局项，改动需「重启系统桌面」生效。
+
+**已知近似与遗留注意**：
+
+- `c` 按统一图标行建模：若末行是小部件（跨行/占底格），该页末行底缘与
+  模型不符——均衡以"图标行"为参照（与机主描述一致），属预期近似。
+- 文字高取 FontMetrics bottom−top（含 includeFontPadding），与原厂
+  `calcAllAppsCellSize` 的口径同级近似；主题缩放图标走
+  `LauncherIconSizeProvider`/`LauncherThemeCompat` 与原厂同链。
+- 若未来桌面版本新增 `setCellPaddingTop` 的独立写入口或拆掉汇点，均衡会
+  静默失效（开关无效而非崩溃），按本节重新定位写入口。

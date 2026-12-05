@@ -29,6 +29,9 @@ final class PrefsKeys {
      *  环境都装有新互联组件 mirror；hook 侧每次命中判断前实时读取，面板
      *  改动即时生效，无需重启 mirror 进程）。 */
     static final String KEY_MILINK_FIX = "cetus_home_milink_fix";
+    /** 竖屏上下留白优化总开关（默认关 opt-in——纯观感偏好；hook 侧走
+     *  loadCfg 缓存，改动经面板的重启桌面路径生效）。 */
+    static final String KEY_VPAD_OPT = "cetus_home_vpad_opt";
 
     static final int DEF_COLUMNS = 3;
     static final int DEF_PAD = 120;
@@ -38,6 +41,7 @@ final class PrefsKeys {
     static final int DEF_LOCK_ROT = 1;
     static final int DEF_FREE_ROT = 1;
     static final int DEF_MILINK_FIX = 0;
+    static final int DEF_VPAD_OPT = 0;
     static final String DEF_ROT_EXCLUDE = "";
 
     /** Every key the 1.8.x hook read from Settings.System, in a stable order.
@@ -67,6 +71,7 @@ final class PrefsKeys {
             KEY_FREE_ROT,
             KEY_ROT_EXCLUDE,
             KEY_MILINK_FIX,
+            KEY_VPAD_OPT,
     };
 
     static boolean isLegacyKey(String key) {
@@ -115,6 +120,9 @@ final class PrefsKeys {
         if (KEY_MILINK_FIX.equals(key)) {
             return DEF_MILINK_FIX;
         }
+        if (KEY_VPAD_OPT.equals(key)) {
+            return DEF_VPAD_OPT;
+        }
         return -1;
     }
 
@@ -133,7 +141,7 @@ final class PrefsKeys {
         }
         if (KEY_PAD_OPT.equals(key) || KEY_ALWAYS_PAD.equals(key)
                 || KEY_LOCK_ROT.equals(key) || KEY_FREE_ROT.equals(key)
-                || KEY_MILINK_FIX.equals(key)) {
+                || KEY_MILINK_FIX.equals(key) || KEY_VPAD_OPT.equals(key)) {
             return v == 0 || v == 1;
         }
         if (KEY_PAD_PORT.equals(key) || KEY_PAD_LAND.equals(key)) {

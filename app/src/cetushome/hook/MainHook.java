@@ -113,6 +113,26 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *      aborts before anything is removed. Re-judge with the new span
  *      fitted to the live grid; bundles that already fit pass through
  *      untouched (stock verdict bit-for-bit).
+ *  20. Balanced workspace top padding (「上下留白均衡」, cetus_home_vpad_opt,
+ *      default off): solve CellLayout's own top padding at its single write
+ *      choke point (setCellPaddingTop — the ctor and every refresh path route
+ *      through it) so the gap between the status bar line and the first
+ *      icon's frame equals the gap between the last row's title text and the
+ *      page indicator, then sink the whole grid by an optical bias constant
+ *      (the icon block reads heavier than the thin title text below it).
+ *      Closed form, see DESIGN.md §18:
+ *          T_bal = (T0 + mCellHeight + slideBarMarginTop − contentH − iconTopInset) / 2
+ *      Row count and vertical gap cancel (the stock grid bottom edge sits
+ *      exactly one cellHeight + slideBarMarginTop above the screen bottom
+ *      regardless of n). Every input is read live per call, so each
+ *      orientation (cover portrait / inner portrait / inner landscape)
+ *      solves its own balance — stock drifts high in all of them; visibly
+ *      in portrait, subtly in landscape (机主 1.9.8：横屏也参与). Multi-
+ *      window and quick-call grids keep stock.
+ *      (Icon↔title spacing deltas were tried twice and removed by owner
+ *      decision — see DESIGN.md §18: the global-getter variant leaked into
+ *      all-apps/folders, and the scoped TitleTextView.onMeasure variant
+ *      lost the fixup across fold/rotate rebind cycles.)
  *
  * A second target is hooked in its own process (com.android.systemui):
  * S1. NotificationShadeWindowControllerImpl.adjustScreenOrientation after —
@@ -196,6 +216,7 @@ public class MainHook implements IXposedHookLoadPackage {
     public static final String KEY_FREE_ROT = PrefsKeys.KEY_FREE_ROT;
     public static final String KEY_ROT_EXCLUDE = PrefsKeys.KEY_ROT_EXCLUDE;
     public static final String KEY_MILINK_FIX = PrefsKeys.KEY_MILINK_FIX;
+    public static final String KEY_VPAD_OPT = PrefsKeys.KEY_VPAD_OPT;
 
     private static Class<?> dcCls;
     private static Class<?> appCls;
@@ -209,6 +230,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static int cfgLandPages = 3;
     private static boolean cfgPadOpt;
     private static boolean cfgAlwaysPad;
+    private static boolean cfgVpadOpt;
 
     // true while ensureEvenPages is mutating the workspace. insertNewScreen/
     // removeScreen can re-enter this hook synchronously through stock's own
@@ -263,10 +285,12 @@ public class MainHook implements IXposedHookLoadPackage {
         cfgLandPages = readInt(ctx, KEY_LAND_PAGES, 3);
         cfgPadOpt = readInt(ctx, KEY_PAD_OPT, 0) == 1;
         cfgAlwaysPad = readInt(ctx, KEY_ALWAYS_PAD, 0) == 1;
+        cfgVpadOpt = readInt(ctx, KEY_VPAD_OPT, 0) == 1;
         cfgLoaded = true;
         log("config loaded: columns=" + cfgColumns + " padPort=" + cfgPadPort
                 + " padLand=" + cfgPadLand + " landPages=" + cfgLandPages
                 + " padOpt=" + cfgPadOpt + " alwaysPad=" + cfgAlwaysPad
+                + " vpadOpt=" + cfgVpadOpt
                 + " source=" + (HookPrefs.contains(KEY_COLUMNS) ? "prefs" : "legacy/default"));
     }
 
@@ -483,6 +507,94 @@ public class MainHook implements IXposedHookLoadPackage {
         return isLandscape(ctx) ? (cfgLandPages == 3 ? 0 : 280) : 120;
     }
 
+    // launcher-side layout helpers for hook 20, resolved once at install
+    private static Class<?> dimenUtils1xCls;
+    private static Class<?> iconSizeProviderCls;
+    private static Class<?> themeCompatCls;
+
+    /** 上下留白均衡（钩子 20）的观感校准：bias 把网格在解出的均衡点上
+     *  再整体下移。内屏 8dp：图标块视觉重心偏上、文字轻，光学居中比几何
+     *  居中低一点（机主实测认可）。外屏 14dp：机主真机 A/B 观感选定
+     *  （14 优于按字面相等的 10——视觉锚点是 dock 一侧的留白，不是指示
+     *  器圆点；解值口径的"相等"以观感为准）。标题边距增量先后试过两版
+     *  （全局 getter / 桌面作用域 onMeasure 修正），均撤下——原厂
+     *  TitleTextView.onMeasure 每次测量都从 getter 重写边距，横竖切换与
+     *  重绑定时序下修正会丢失，机主决定维持原厂 0dp。数值为真机 A/B
+     *  调校基准，可继续改。 */
+    private static final float VPAD_BIAS_INNER_DP = 8f;
+    private static final float VPAD_BIAS_COVER_DP = 14f;
+
+    private static int dipPx(Context ctx, float dp) {
+        return (int) (ctx.getResources().getDisplayMetrics().density * dp + 0.5f);
+    }
+
+    /**
+     * Balanced workspace top padding for the given CellLayout (hook 20).
+     *
+     * The icon content (top-inset frame + icon + title margin + title text)
+     * is top-anchored inside its cell, so a tall portrait grid pools the
+     * surplus under the last row's title — far from the page indicator —
+     * while the small stock top padding hugs the status bar; landscape
+     * drifts high too, just less visibly. Centering the content span in
+     * [status bar line, indicator top] closes the balance
+     *     T_bal = (T0 + cellHeight + slideBarMarginTop − contentH − iconTopInset) / 2
+     * — row count cancels (stock grid bottom edge = screen bottom − bottom
+     * padding, which was assembled from the indicator stack plus exactly
+     * slideBarMarginTop, one cellHeight away from the grid line).
+     *
+     * Every input is read live per call, so each orientation balances
+     * itself; multi-window, quick-call grids and the not-yet-measured ctor
+     * path (mCellHeight == 0) keep stock. Any failure keeps stock — this is
+     * cosmetic and must never break layout.
+     */
+    private static int balancedPaddingTop(Object cellLayout, int stockTop) {
+        if (!cfgVpadOpt) {
+            return stockTop;
+        }
+        try {
+            Context ctx = ((android.view.View) cellLayout).getContext();
+            loadCfg(ctx);
+            try {
+                if ((Boolean) XposedHelpers.callStaticMethod(dcCls, "isInMultiWindowMode")) {
+                    return stockTop;
+                }
+            } catch (Throwable ignored) {
+                // gate best-effort: treat as normal mode
+            }
+            if ((Boolean) XposedHelpers.callMethod(cellLayout, "isQuickCallCellLayout")) {
+                return stockTop;
+            }
+            int cellH = XposedHelpers.getIntField(cellLayout, "mCellHeight");
+            if (cellH <= 0) {
+                return stockTop;
+            }
+            android.content.res.Resources res = ctx.getResources();
+            int iconInset = res.getDimensionPixelSize(res.getIdentifier(
+                    "icon_padding_top", "dimen", ctx.getPackageName()));
+            int iconH = (Integer) XposedHelpers.callMethod(
+                    XposedHelpers.callStaticMethod(iconSizeProviderCls, "getInstance"),
+                    "getLauncherIconHeight");
+            int titleMargin = (Integer) XposedHelpers.callMethod(
+                    XposedHelpers.callStaticMethod(themeCompatCls, "getInstance", ctx),
+                    "getTitleMarginTop");
+            android.text.TextPaint tp = new android.text.TextPaint();
+            tp.setTextSize((Integer) XposedHelpers.callStaticMethod(
+                    dimenUtils1xCls, "getDimensionPixelSize", ctx,
+                    "workspace_icon_text_size"));
+            android.graphics.Paint.FontMetrics fm = tp.getFontMetrics();
+            int contentH = iconInset + iconH + titleMargin + (int) (fm.bottom - fm.top);
+            int slideBarTop = (Integer) XposedHelpers.callStaticMethod(
+                    dimenUtils1xCls, "getDimensionPixelSize", ctx, "slide_bar_margin_top");
+            float biasDp = onInnerScreen(ctx) ? VPAD_BIAS_INNER_DP : VPAD_BIAS_COVER_DP;
+            return Math.max(0,
+                    (stockTop + cellH + slideBarTop - contentH - iconInset) / 2
+                            + dipPx(ctx, biasDp));
+        } catch (Throwable t) {
+            log("vpad balance failed: " + t);
+            return stockTop;
+        }
+    }
+
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpp) {
         if ("android".equals(lpp.packageName)) {
@@ -638,6 +750,39 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 4 ok: setWorkspaceCellPadding");
         } catch (Throwable t) {
             log("hook 4 FAILED: " + t);
+        }
+
+        // 20. balanced top padding: CellLayout.setCellPaddingTop is the only
+        // writer of the workspace grid's top padding (the ctor and every
+        // size/orientation/multi-window refresh path call it), so rewriting
+        // the argument here covers all lifecycle paths with one hook. The
+        // balanced value is solved from the live grid in balancedPaddingTop.
+        try {
+            dimenUtils1xCls = XposedHelpers.findClass(
+                    "com.miui.home.launcher.util.DimenUtils1X", lpp.classLoader);
+            iconSizeProviderCls = XposedHelpers.findClass(
+                    "com.miui.home.launcher.common.LauncherIconSizeProvider",
+                    lpp.classLoader);
+            themeCompatCls = XposedHelpers.findClass(
+                    "com.miui.home.launcher.compat.LauncherThemeCompat",
+                    lpp.classLoader);
+            final Class<?> cellLayoutCls = XposedHelpers.findClass(
+                    "com.miui.home.launcher.CellLayout", lpp.classLoader);
+            XposedHelpers.findAndHookMethod(cellLayoutCls, "setCellPaddingTop",
+                    int.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            try {
+                                param.args[0] = balancedPaddingTop(
+                                        param.thisObject, (Integer) param.args[0]);
+                            } catch (Throwable t) {
+                                log("vpad hook failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 20 ok: CellLayout.setCellPaddingTop balance");
+        } catch (Throwable t) {
+            log("hook 20 FAILED: " + t);
         }
 
         // 5. alternating page alignment (unfolded only); modulo follows the
