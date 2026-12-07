@@ -188,9 +188,11 @@ public final class BackupCodecTest {
         check("columns 7 invalid", false, PrefsKeys.validInt(c, 7));
 
         String lp = PrefsKeys.KEY_LAND_PAGES;
+        check("land pages 1 ok", true, PrefsKeys.validInt(lp, 1));
         check("land pages 2 ok", true, PrefsKeys.validInt(lp, 2));
         check("land pages 3 ok", true, PrefsKeys.validInt(lp, 3));
         check("land pages 4 invalid", false, PrefsKeys.validInt(lp, 4));
+        check("land pages 0 invalid", false, PrefsKeys.validInt(lp, 0));
 
         String b = PrefsKeys.KEY_FREE_ROT;
         check("boolean 0 ok", true, PrefsKeys.validInt(b, 0));

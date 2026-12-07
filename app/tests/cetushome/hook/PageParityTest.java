@@ -35,6 +35,8 @@ public final class PageParityTest {
                 false, on(false, false, true, 2));
         check("both off: policy off (landscape 3-page)",
                 false, on(false, false, true, 3));
+        check("both off: policy off (landscape 1-page)",
+                false, on(false, false, true, 1));
 
         // --- 边距优化: the original reason for pairs ----------------------
         check("margin on: policy on (portrait)",
@@ -51,8 +53,14 @@ public final class PageParityTest {
                 true, on(false, true, true, 2));
         check("pairs opt-in alone: landscape 3-page still exempt",
                 false, on(false, true, true, 3));
+        check("pairs opt-in alone: landscape 1-page still exempt",
+                false, on(false, true, true, 1));
         check("pairs opt-in with margin on: landscape 3-page still exempt",
                 false, on(true, true, true, 3));
+        check("margin on: landscape 1-page exempt",
+                false, on(true, false, true, 1));
+        check("margin on: portrait 1-page still on",
+                true, on(true, false, false, 1));
         check("both on: policy on (portrait)",
                 true, on(true, true, false, 2));
 

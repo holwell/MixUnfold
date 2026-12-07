@@ -17,8 +17,8 @@ package cetushome.hook;
  * {@link #policyActive}, so they cannot disagree about the switches again
  * (until 1.9.3 the padding ignored them while the veto honored padOpt).
  *
- * Landscape three-page mode stays exempt in every combination. Its snap
- * unit is three, so an even-page parity lock is meaningless there, and
+ * Landscape non-pair modes (one page and three pages) stay exempt; their snap
+ * unit is one or three, so an even-page parity lock is meaningless, and
  * padding to 2 would leave a lone pair group for the module's own triple
  * snap (hook 14) to fight — the design decision of 1.8.2, kept.
  *
@@ -66,7 +66,7 @@ final class PageParity {
      */
     static boolean policyActive(boolean padOpt, boolean alwaysPad,
                                 boolean landscape, int landPages) {
-        return (padOpt || alwaysPad) && !(landscape && landPages == 3);
+        return (padOpt || alwaysPad) && !(landscape && landPages != 2);
     }
 
     /**

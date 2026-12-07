@@ -54,7 +54,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *  6/7. Landscape three-page mode (cetus_home_land_pages=3): page width
  *     becomes screen/3 at creation and on every size/orientation change, so
  *     the unfolded landscape home shows three cover-style pages.
- *  8. calcGridSize: in three-page mode the working width follows screen/3.
+ *  8. calcGridSize: in 1/3-page mode the working width follows screen/pages.
  *  9. DeviceConfig.getCellCountX: live column count. Stock caches the count
  *     at process start and never re-evaluates it on rotation.
  *  10. Application.onCreate: register an in-process receiver so the module
@@ -282,7 +282,7 @@ public class MainHook implements IXposedHookLoadPackage {
         cfgColumns = readInt(ctx, KEY_COLUMNS, 3);
         cfgPadPort = readInt(ctx, KEY_PAD_PORT, 120);
         cfgPadLand = readInt(ctx, KEY_PAD_LAND, 120);
-        cfgLandPages = readInt(ctx, KEY_LAND_PAGES, 3);
+        cfgLandPages = PrefsKeys.clampLandPages(readInt(ctx, KEY_LAND_PAGES, 3));
         cfgPadOpt = readInt(ctx, KEY_PAD_OPT, 0) == 1;
         cfgAlwaysPad = readInt(ctx, KEY_ALWAYS_PAD, 0) == 1;
         cfgVpadOpt = readInt(ctx, KEY_VPAD_OPT, 0) == 1;
@@ -490,21 +490,23 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    /** Three cover-style pages on the unfolded landscape inner screen? */
-    private static boolean threePagesLandscape(Context ctx) {
+    /** Non-pair page grouping on the unfolded landscape inner screen?
+     *  True for the 1-page and 3-page options; the 2-page option keeps stock
+     *  geometry and stock pair calibration. */
+    private static boolean customPagesLandscape(Context ctx) {
         loadCfg(ctx);
-        return onInnerScreen(ctx) && isLandscape(ctx) && cfgLandPages == 3;
+        return onInnerScreen(ctx) && isLandscape(ctx) && cfgLandPages != 2;
     }
 
     /**
      * Effective outer bezel for the live orientation, under the constraint
      * scheme: portrait locked at 120, landscape auto by page count
-     * (2 pages = 280, 3 pages = 0 full-bleed). Callers gate on cfgPadOpt —
+     * (2 pages = 280, 1/3 pages = 0 full-bleed). Callers gate on cfgPadOpt —
      * with "外侧边距优化" off the module touches no margins at all.
      */
     private static int bezelFor(Context ctx) {
         loadCfg(ctx);
-        return isLandscape(ctx) ? (cfgLandPages == 3 ? 0 : 280) : 120;
+        return isLandscape(ctx) ? (cfgLandPages == 2 ? 280 : 0) : 120;
     }
 
     // launcher-side layout helpers for hook 20, resolved once at install
@@ -831,7 +833,7 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 5 FAILED: " + t);
         }
 
-        // 6/7. page width: screen/2 stock, screen/3 in landscape three-page mode.
+        // 6/7. page width: screen/2 stock, screen/pages in landscape 1/3-page mode.
         // Stock never refreshes the width after creation; this also fixes that.
         try {
             final Class<?> cellScreenCls = XposedHelpers.findClass(
@@ -853,7 +855,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                         int screen = (Integer) XposedHelpers.callStaticMethod(dcCls, "getScreenWidth");
                         boolean p3 = isLandscape(modeCtx(app)) && cfgLandPages == 3;
-                        int pages = p3 ? 3 : 2;
+                        int pages = isLandscape(modeCtx(app)) ? cfgLandPages : 2;
                         // Solve the page width against ScreenView's own snap
                         // formula: visibleRange = (content + gap) / (child + gap).
                         // A plain screen/pages width can round down to one page
@@ -878,10 +880,10 @@ public class MainHook implements IXposedHookLoadPackage {
                                             : XposedHelpers.getIntField(ws, "mVisibleRange");
                                     int cw = ws == null ? -1
                                             : XposedHelpers.getIntField(ws, "mChildScreenMeasureWidth");
-                                    log("pages3 width=" + w + " gap=" + gap
+                                    log("pages width=" + w + " gap=" + gap
                                             + " visibleRange=" + vr + " childW=" + cw);
                                 } catch (Throwable t) {
-                                    log("pages3 width=" + w + " gap=" + gap);
+                                    log("pages width=" + w + " gap=" + gap);
                                 }
                             }
                         }
@@ -899,7 +901,7 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 6/7 FAILED: " + t);
         }
 
-        // 8. three-page mode: grid working width follows screen/3
+        // 8. 1/3-page mode: grid working width follows screen/pages
         try {
             XposedHelpers.findAndHookMethod(dcCls, "calcGridSize",
                     Context.class, boolean.class, new XC_MethodHook() {
@@ -907,7 +909,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
                             try {
                                 Context ctx = (Context) param.args[0];
-                                if (!threePagesLandscape(modeCtx(ctx))) {
+                                if (!customPagesLandscape(modeCtx(ctx))) {
                                     return;
                                 }
                                 Object profile = XposedHelpers.getStaticObjectField(
@@ -921,7 +923,7 @@ public class MainHook implements IXposedHookLoadPackage {
                                 int pad = (Integer) XposedHelpers.callStaticMethod(
                                         dcCls, "getWorkspaceCellPaddingSide");
                                 int bw = (Integer) XposedHelpers.callStaticMethod(
-                                        dcCls, "getScreenWidth") / 3 - 2 * pad;
+                                        dcCls, "getScreenWidth") / cfgLandPages - 2 * pad;
                                 XposedHelpers.callMethod(profile, "setCellWorkingWidth", bw);
                                 XposedHelpers.callMethod(profile, "calculateCellSize", ctx);
                             } catch (Throwable t) {
@@ -929,7 +931,7 @@ public class MainHook implements IXposedHookLoadPackage {
                             }
                         }
                     });
-            log("hook 8 ok: calcGridSize three-page working width");
+            log("hook 8 ok: calcGridSize 1/3-page working width");
         } catch (Throwable t) {
             log("hook 8 FAILED: " + t);
         }
@@ -1050,7 +1052,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
         // 13. Launcher.checkDualScreen re-asserts stock page width
         // (screen/2) on every config change, overriding hook 6/7 — re-apply
-        // the three-page width after it runs.
+        // the 1/3-page width after it runs.
         //
         // 15/16 (own block below): veto hooks on Workspace.deleteScreen /
         // removeScreen — stock prunes trailing empty pages after every
@@ -1064,7 +1066,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
                     try {
                         Context ctx = (Context) param.thisObject;
-                        if (!threePagesLandscape(ctx)) {
+                        if (!customPagesLandscape(ctx)) {
                             return;
                         }
                         Object workspace = XposedHelpers.getObjectField(
@@ -1080,8 +1082,8 @@ public class MainHook implements IXposedHookLoadPackage {
                             View page = (View) XposedHelpers.callMethod(
                                     workspace, "getChildAt", i);
                             ViewGroup.LayoutParams lp = page.getLayoutParams();
-                            if (lp != null && lp.width != screen / 3) {
-                                lp.width = screen / 3;
+                            if (lp != null && lp.width != screen / cfgLandPages) {
+                                lp.width = screen / cfgLandPages;
                                 page.requestLayout();
                             }
                         }
@@ -1136,13 +1138,13 @@ public class MainHook implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
                             try {
                                 Context app = appContext();
-                                if (!threePagesLandscape(modeCtx(app))) {
+                                if (!customPagesLandscape(modeCtx(app))) {
                                     return;
                                 }
                                 int idx = (Integer) param.args[0];
                                 int count = (Integer) param.args[1];
                                 int clamped = Math.max(0, Math.min(idx, count - 1));
-                                param.setResult(clamped - clamped % 3);
+                                param.setResult(clamped - clamped % cfgLandPages);
                             } catch (Throwable t) {
                                 log("foldIdx hook failed: " + t);
                             }

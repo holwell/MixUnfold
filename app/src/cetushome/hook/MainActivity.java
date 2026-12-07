@@ -89,7 +89,7 @@ public class MainActivity extends Activity {
         MixPrefs.ensureMigrated(this);
 
         cols = read(KEY_COLUMNS, 3);
-        landPages = read(KEY_LAND_PAGES, 3);
+        landPages = PrefsKeys.clampLandPages(read(KEY_LAND_PAGES, 3));
         padOpt = read(KEY_PAD_OPT, 0) == 1;
         alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
@@ -226,14 +226,14 @@ public class MainActivity extends Activity {
         pagesSpinner = new Spinner(this);
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
                 android.R.layout.simple_spinner_item,
-                new String[]{"两页", "三页"});
+                new String[]{"一页", "两页", "三页"});
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         pagesSpinner.setAdapter(adapter);
-        pagesSpinner.setSelection(landPages == 3 ? 1 : 0);
+        pagesSpinner.setSelection(PrefsKeys.clampLandPages(landPages) - 1);
         pagesSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (landPages != pos + 2) {
-                    landPages = pos + 2;
+                if (landPages != pos + 1) {
+                    landPages = pos + 1;
                     scheduleWrite();
                 }
             }
@@ -245,7 +245,7 @@ public class MainActivity extends Activity {
         pagesNote.setTextSize(13);
         pagesNote.setTextColor(cSecondary);
         pagesNote.setPadding(dp(8), dp(2), 0, 0);
-        pagesNote.setText("桌面不足 5 页时选三页，末组可能不满——预期行为。");
+        pagesNote.setText("一页：整屏单页；两页/三页按组同屏，末组可能不满——预期行为。");
         h.addView(pagesNote);
 
         optSwitch = new Switch(this);
@@ -268,8 +268,8 @@ public class MainActivity extends Activity {
         optDesc.setTextSize(13);
         optDesc.setTextColor(cSecondary);
         optDesc.setPadding(dp(8), dp(2), 0, 0);
-        optDesc.setText("开启：竖屏外侧边距固定 120px；横屏按页面组适配——两页 280px、"
-                + "三页 0px（三页铺满、页间无缝）。\n"
+        optDesc.setText("开启：竖屏外侧边距固定 120px；横屏按页面组适配——一页 0px、两页 280px、"
+                + "三页 0px（单页/三页铺满、页间无缝）。\n"
                 + "关闭：采用小米原版边距方案（原生边距与页缝保留）。");
         h.addView(optDesc);
 
@@ -296,8 +296,8 @@ public class MainActivity extends Activity {
         alwaysPadDesc.setTextColor(cSecondary);
         alwaysPadDesc.setPadding(dp(8), dp(2), 0, 0);
         alwaysPadDesc.setText("边距优化开启时无需此项（补页已自动生效）。开启后："
-                + "关闭边距优化时仍把页数补成双数并保护这页空白；横屏三页模式"
-                + "始终不补（三页为一组，补双数与翻页分组无关）。");
+                + "关闭边距优化时仍把页数补成双数并保护这页空白；横屏一页/三页模式"
+                + "始终不补（每组 1/3 页，补双数与翻页分组无关）。");
         h.addView(alwaysPadDesc);
 
         // 上下留白均衡：原厂桌面偏上（竖屏明显、横屏轻微），把图标区在
@@ -475,7 +475,7 @@ public class MainActivity extends Activity {
     private void writeAllAsync() {
         new Thread(new Runnable() {
             @Override public void run() {
-                int padLand = padOpt ? (landPages == 3 ? 0 : 280) : 120;
+                int padLand = padOpt ? (landPages == 2 ? 280 : 0) : 120;
                 // the exclusion key is owned by AppPickerActivity, never here
                 boolean ok = SettingsWriter.put(MainActivity.this, KEY_COLUMNS, cols)
                         & SettingsWriter.put(MainActivity.this, KEY_PAD_OPT, padOpt ? 1 : 0)
@@ -683,7 +683,7 @@ public class MainActivity extends Activity {
      *  spinner's own equality check covers its async callback. */
     private void refreshUiFromPrefs() {
         cols = read(KEY_COLUMNS, 3);
-        landPages = read(KEY_LAND_PAGES, 3);
+        landPages = PrefsKeys.clampLandPages(read(KEY_LAND_PAGES, 3));
         padOpt = read(KEY_PAD_OPT, 0) == 1;
         alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
@@ -699,7 +699,7 @@ public class MainActivity extends Activity {
                 colsVal.setText(String.valueOf(cols));
             }
             if (pagesSpinner != null) {
-                pagesSpinner.setSelection(landPages == 3 ? 1 : 0);
+                pagesSpinner.setSelection(PrefsKeys.clampLandPages(landPages) - 1);
             }
             if (rotSwitch != null) {
                 rotSwitch.setChecked(freeRot);

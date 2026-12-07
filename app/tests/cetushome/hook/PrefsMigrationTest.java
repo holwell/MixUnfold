@@ -90,6 +90,10 @@ public final class PrefsMigrationTest {
         check("columns default", 3, PrefsKeys.defaultInt(PrefsKeys.KEY_COLUMNS));
         check("padding default", 120, PrefsKeys.defaultInt(PrefsKeys.KEY_PAD_LAND));
         check("land pages default", 3, PrefsKeys.defaultInt(PrefsKeys.KEY_LAND_PAGES));
+        check("land pages clamp low", 1, PrefsKeys.clampLandPages(-2));
+        check("land pages clamp one", 1, PrefsKeys.clampLandPages(1));
+        check("land pages clamp two", 2, PrefsKeys.clampLandPages(2));
+        check("land pages clamp high", 3, PrefsKeys.clampLandPages(9));
         check("pad-opt default", 0, PrefsKeys.defaultInt(PrefsKeys.KEY_PAD_OPT));
         check("lock-rot default", 1, PrefsKeys.defaultInt(PrefsKeys.KEY_LOCK_ROT));
         check("free-rot default", 1, PrefsKeys.defaultInt(PrefsKeys.KEY_FREE_ROT));

@@ -132,12 +132,19 @@ final class PrefsKeys {
      *  panel's writable ranges; the padding keys get a deliberately loose
      *  band — today's UI derives 0/120/280, the point is rejecting absurd
      *  values, not pinning today's UI. Unknown keys are always invalid. */
+    /** Normalize a landscape page count to the UI's writable domain (1..3).
+     *  Applied on every read (panel and hook), so a stale or hand-edited value
+     *  can never drive the geometry hooks with an unknown grouping unit. */
+    static int clampLandPages(int v) {
+        return v < 1 ? 1 : (v > 3 ? 3 : v);
+    }
+
     static boolean validInt(String key, int v) {
         if (KEY_COLUMNS.equals(key)) {
             return v >= 2 && v <= 6;
         }
         if (KEY_LAND_PAGES.equals(key)) {
-            return v == 2 || v == 3;
+            return v >= 1 && v <= 3;
         }
         if (KEY_PAD_OPT.equals(key) || KEY_ALWAYS_PAD.equals(key)
                 || KEY_LOCK_ROT.equals(key) || KEY_FREE_ROT.equals(key)
