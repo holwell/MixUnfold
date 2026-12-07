@@ -57,37 +57,16 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *     at process start and never re-evaluates it on rotation.
  *  10. Application.onCreate: register an in-process receiver so the module
  *     UI can cleanly restart the launcher.
- *  11/12. Even-page policy: keep the page count a multiple of the current
- *     snap unit so flipping always lands on a complete pair/triple. On an
- *     odd count a blank is appended only when the last page carries content;
- *     a trailing EMPTY page is never touched (it may be stock's drag-to-edge
- *     anticipation page or one the user just added). Re-entrancy-guarded and
- *     deferred past stock reorder callbacks — an inline re-entry used to
- *     read the pre-mutation count and pad twice in one event. The policy is
- *     part of 「外侧边距优化」 (reverse alignment needs complete pairs; stock
- *     margins do not) but can also be requested on its own with
- *     cetushome_always_pad for users who want pairs regardless; both
- *     switches off means stock paging — nothing padded — and the veto of
- *     15/16 is off too. Both halves share one gate, PageParity.policyActive;
- *     landscape three-page mode is exempt in every combination.
+ *  11. Launcher.onResume: re-run the orientation request decision
+ *     (fold transitions can skip the config-change path). Even-page
+ *     padding / trailing-blank protection has been removed; page count
+ *     now follows stock exactly.
  *  13b. Launcher.onConfigurationChanged / onResume: re-run the orientation
  *     request decision. The launcher declares every config change (never
  *     recreates) and stock RotationHelper.onConfigurationChanged is an
  *     empty stub — so a fold transition never re-issued the request and the
  *     sensor-following request from the unfolded session stayed active on
  *     the cover screen (outer-screen rotation, fixed by 1b + 13b together).
- *  15/16. Workspace.deleteScreen / removeScreen: even-page veto, the other
- *     half of the policy above. Stock prunes a trailing blank page after
- *     every drop animation, on edit-mode entry/exit and on load — it only
- *     keeps one while items are checked in multi-select. Removing the
- *     trailing blank page is vetoed when that would break the snap-unit
- *     parity and the page before it carries content (the shape
- *     ensureEvenPages appends): at deleteScreen (reached before any
- *     mutation) whenever stock is not dragging, at removeScreen (reached
- *     after the DB row is gone) only in editing layout mode. A page
- *     carrying content always passes. Stock path and gate rationale:
- *     PageParity, §12.
-
  *      4-column grid (a full-width 2x4 widget, or anything at cellX>=1)
  *      overflow the narrowed grid: CellLayout.updateCellOccupiedMarks
  *      indexes mOccupiedCell by cellX..cellX+spanX with no bounds guard,
@@ -209,7 +188,6 @@ public class MainHook implements IXposedHookLoadPackage {
     public static final String KEY_PAD_LAND = PrefsKeys.KEY_PAD_LAND;
     public static final String KEY_LAND_PAGES = PrefsKeys.KEY_LAND_PAGES;
     public static final String KEY_PAD_OPT = PrefsKeys.KEY_PAD_OPT;
-    public static final String KEY_ALWAYS_PAD = PrefsKeys.KEY_ALWAYS_PAD;
     public static final String KEY_LOCK_ROT = PrefsKeys.KEY_LOCK_ROT;
     public static final String KEY_FREE_ROT = PrefsKeys.KEY_FREE_ROT;
     public static final String KEY_ROT_EXCLUDE = PrefsKeys.KEY_ROT_EXCLUDE;
@@ -226,14 +204,8 @@ public class MainHook implements IXposedHookLoadPackage {
     private static int cfgPadLand = 120;
     private static int cfgLandPages = 3;
     private static boolean cfgPadOpt;
-    private static boolean cfgAlwaysPad;
     private static boolean cfgVpadOpt;
 
-    // true while ensureEvenPages is mutating the workspace. insertNewScreen/
-    // removeScreen can re-enter this hook synchronously through stock's own
-    // reorderScreens callback; the re-entrant call would read the PRE-mutation
-    // screen count and pad a second time — the "two extra blank pages" bug.
-    private static boolean paddingLock;
     // Guards the onLayout page-width catch-all from recursing via requestLayout.
     private static boolean pageWidthLock;
 
@@ -282,12 +254,11 @@ public class MainHook implements IXposedHookLoadPackage {
         cfgPadLand = readInt(ctx, KEY_PAD_LAND, 120);
         cfgLandPages = PrefsKeys.clampLandPages(readInt(ctx, KEY_LAND_PAGES, 3));
         cfgPadOpt = readInt(ctx, KEY_PAD_OPT, 0) == 1;
-        cfgAlwaysPad = readInt(ctx, KEY_ALWAYS_PAD, 0) == 1;
         cfgVpadOpt = readInt(ctx, KEY_VPAD_OPT, 0) == 1;
         cfgLoaded = true;
         log("config loaded: padPort=" + cfgPadPort
                 + " padLand=" + cfgPadLand + " landPages=" + cfgLandPages
-                + " padOpt=" + cfgPadOpt + " alwaysPad=" + cfgAlwaysPad
+                + " padOpt=" + cfgPadOpt
                 + " vpadOpt=" + cfgVpadOpt
                 + " source=" + (HookPrefs.contains(KEY_PAD_PORT) ? "prefs" : "legacy/default"));
     }
@@ -1058,76 +1029,26 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 10 FAILED: " + t);
         }
 
-        // 11/12. even-page policy: keep the page count a multiple of the
-        // current orientation's snap unit so flipping always lands on a
-        // complete pair/triple and no lone last page ever exists.
+        // 11. Re-issue the rotation request on resume. Fold transitions can
+        // skip the config-change path; even-page padding was removed.
         try {
             final Class<?> launcherCls = XposedHelpers.findClass(
                     "com.miui.home.launcher.Launcher", lpp.classLoader);
-            final Class<?> workspaceCls = XposedHelpers.findClass(
-                    "com.miui.home.launcher.Workspace", lpp.classLoader);
-            XC_MethodHook resumeHook = new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
-                    try {
-                        // insurance for fold transitions that somehow skipped
-                        // the config-change re-request (deduped, no-op when
-                        // the orientation already matches)
-                        renotifyRotationRequest(param.thisObject);
-                    } catch (Throwable t) {
-                        log("resume renotify FAILED: " + t);
-                    }
-                    postEvenPagesCheck(param.thisObject);
-                }
-            };
-            XposedHelpers.findAndHookMethod(launcherCls, "onResume", resumeHook);
-            XposedHelpers.findAndHookMethod(workspaceCls, "reorderScreens",
+            XposedHelpers.findAndHookMethod(launcherCls, "onResume",
                     new XC_MethodHook() {
                         @Override
-                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
-                            // deferred one loop turn: reorderScreens can fire
-                            // mid-way through a stock screen insert/remove (or
-                            // inside our own pad), and acting inline there
-                            // reads a lagged screen count — the double-pad
-                            final Object ws = param.thisObject;
+                        protected void afterHookedMethod(
+                                XC_MethodHook.MethodHookParam param) {
                             try {
-                                ((View) ws).post(new Runnable() {
-                                    @Override public void run() {
-                                        ensureEvenPages(ws);
-                                    }
-                                });
+                                renotifyRotationRequest(param.thisObject);
                             } catch (Throwable t) {
-                                log("reorder even-pages FAILED: " + t);
+                                log("resume renotify FAILED: " + t);
                             }
                         }
                     });
-            log("hook 11/12 ok: even-page policy");
+            log("hook 11 ok: resume rotation re-request");
         } catch (Throwable t) {
-            log("hook 11/12 FAILED: " + t);
-        }
-
-        // 11c. Launcher.finishLoading: one more parity check once the
-        // workspace has actually been populated. Every other trigger
-        // (resume, config change, reorder) fires during the load, while the
-        // CellLayouts are still empty — an odd count at process start then
-        // read as "trailing blank page" and went unpadded until the next
-        // resume (seen 2026-11-24: two "left as-is (count=7)" checks while
-        // the last icon was still 3.7 s away from binding). Stock runs its
-        // own trailing-page trim right here, so this is where the count is
-        // final.
-        try {
-            final Class<?> launcherClsFinish = XposedHelpers.findClass(
-                    "com.miui.home.launcher.Launcher", lpp.classLoader);
-            XposedHelpers.findAndHookMethod(launcherClsFinish, "finishLoading",
-                    boolean.class, boolean.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
-                            postEvenPagesCheck(param.thisObject);
-                        }
-                    });
-            log("hook 11c ok: even-page check on finishLoading");
-        } catch (Throwable t) {
-            log("hook 11c FAILED: " + t);
+            log("hook 11 FAILED: " + t);
         }
 
         // 13. Launcher.checkDualScreen re-asserts a half-screen page width on
@@ -1266,11 +1187,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
                     renotifyRotationRequest(param.thisObject);
-                    // rotation/fold re-decides which mode's parity applies
-                    // (two-up pad vs three-page exempt) — the launcher
-                    // handles config changes in place, so without this the
-                    // check waits for the next resume
-                    postEvenPagesCheck(param.thisObject);
                 }
             };
             XposedHelpers.findAndHookMethod(launcherCls3, "onConfigurationChanged",
@@ -1356,38 +1272,6 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 14b ok: multi-page touch hit-test");
         } catch (Throwable t) {
             log("hook 14b FAILED: " + t);
-        }
-
-        // 15/16. even-page veto: block removal of the trailing EMPTY page
-        // when removing it would break the snap-unit parity. Non-empty
-        // pages (user content) always remain removable.
-        //
-        // Stock deletes a screen through one path only: CellLayout's
-        // delete-self runnable -> deleteScreen(long) (DB delete, later
-        // bindScreenRemoved -> removeScreen(int)), posted in bulk by
-        // checkAllScreensToSelfDelete() after every drop animation, on
-        // edit-mode entry/exit and on workspace load. Stock keeps a
-        // trailing blank only while items are checked in multi-select
-        // (needShowLastEmptyScreen), so our parity page is always
-        // prunable to it — including right after a long-press raised the
-        // shortcut menu, which never enters an editing state the old
-        // edit-only gate could see (PageParity has the decompile detail).
-        try {
-            final Class<?> workspaceCls2 = XposedHelpers.findClass(
-                    "com.miui.home.launcher.Workspace", lpp.classLoader);
-            // deleteScreen: reached before anything is mutated — the only
-            // place a veto is side-effect free, so it carries the full
-            // gate (also while stock is not dragging).
-            XposedHelpers.findAndHookMethod(workspaceCls2, "deleteScreen",
-                    long.class, parityVetoHook(true));
-            // removeScreen: by now the DB row is gone (bindScreenRemoved
-            // has already dropped the id) — a veto here strands an orphan
-            // page view, so it keeps the legacy edit-mode-only gate.
-            XposedHelpers.findAndHookMethod(workspaceCls2, "removeScreen",
-                    int.class, parityVetoHook(false));
-            log("hook 15/16 ok: even-page removal veto");
-        } catch (Throwable t) {
-            log("hook 15/16 FAILED: " + t);
         }
 
         log("init complete");
@@ -2826,183 +2710,5 @@ public class MainHook implements IXposedHookLoadPackage {
         log(point + ": " + pkg + " -> follow system");
     }
 
-    /** Hook 15/16 body: veto a stock removal of the trailing parity page.
-     *  Reflection facts are gathered here and handed to the pure gates in
-     *  {@link PageParity}; nothing is touched unless both gates agree. */
-    private static XC_MethodHook parityVetoHook(final boolean cleanChokePoint) {
-        return new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
-                try {
-                    Object ws = param.thisObject;
-                    Context app = appContext();
-                    if (app == null || !wideMode(app)) {
-                        return;
-                    }
-                    loadCfg(app);
-                    // policy gate: 边距优化 or the explicit pairs opt-in;
-                    // both off means stock paging, nothing protected
-                    if (!PageParity.policyActive(cfgPadOpt, cfgAlwaysPad,
-                            isLandscape(modeCtx(app)), cfgLandPages)) {
-                        return;
-                    }
-                    boolean editing = (Boolean) XposedHelpers.callMethod(
-                            ws, "isInNormalEditingMode");
-                    boolean dragging = stockDragging(ws);
-                    if (!PageParity.vetoAllowed(cleanChokePoint, editing, dragging)) {
-                        return;
-                    }
-                    int count = (Integer) XposedHelpers.callMethod(ws, "getScreenCount");
-                    int idx;
-                    if (param.args[0] instanceof Long) {
-                        idx = (Integer) XposedHelpers.callMethod(
-                                ws, "getScreenIndexById", (Long) param.args[0]);
-                    } else {
-                        idx = (Integer) param.args[0];
-                    }
-                    if (count <= 1 || idx != count - 1) {
-                        return; // not the trailing page
-                    }
-                    Object cellScreen = XposedHelpers.callMethod(ws, "getCellScreen", idx);
-                    Object layout = cellScreen == null ? null
-                            : XposedHelpers.callMethod(cellScreen, "getCellLayout");
-                    int children = layout == null ? -1
-                            : (Integer) XposedHelpers.callMethod(layout, "getChildCount");
-                    if (children != 0) {
-                        return; // non-empty: user content, allow removal
-                    }
-                    // the parity page is a blank paired with content — the
-                    // shape ensureEvenPages appends; two blanks in a row are
-                    // leftovers and stay stock's to clean
-                    boolean predecessorEmpty = isScreenEmpty(ws, idx - 1);
-                    int modulo = isLandscape(modeCtx(app)) ? cfgLandPages : 1;
-                    if (!PageParity.breaksParity(count, idx, true, predecessorEmpty, modulo)) {
-                        return; // removal keeps parity, or not a parity page
-                    }
-                    log("even-pages: vetoed removal of trailing parity page (count="
-                            + count + ", " + (dragging ? "edit-mode" : "stock-idle") + ")");
-                    param.setResult(null);
-                } catch (Throwable t) {
-                    log("even-page veto failed: " + t);
-                }
-            }
-        };
-    }
-
-    /** Is a stock drag in progress? DragController.mDragging: set at the
-     *  end of startDrag, cleared at the top of endDrag — before the drop
-     *  animation and every post-drop screen trim run, so "not dragging"
-     *  covers each of stock's clean-up moments and none of its drag-to-edge
-     *  page flow. Field access only: resolving Launcher's methods drags in
-     *  optional plugin classes on HyperOS (see renotifyRotationRequest).
-     *  Anything unreadable reads as "dragging" — a state we cannot judge
-     *  never adds a veto. */
-    private static boolean stockDragging(Object workspace) {
-        try {
-            Object launcher = XposedHelpers.getObjectField(workspace, "mLauncher");
-            Object controller = launcher == null ? null
-                    : XposedHelpers.getObjectField(launcher, "mDragController");
-            return controller == null
-                    || XposedHelpers.getBooleanField(controller, "mDragging");
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    /** Post a deferred parity check for the launcher's workspace. Posted so
-     *  it never runs mid-way through a stock screen operation or a config
-     *  change dispatch (see §12); no-op when the workspace does not exist. */
-    private static void postEvenPagesCheck(Object launcher) {
-        try {
-            final Object workspace = XposedHelpers.getObjectField(launcher, "mWorkspace");
-            if (workspace == null) {
-                return;
-            }
-            ((View) workspace).post(new Runnable() {
-                @Override public void run() {
-                    ensureEvenPages(workspace);
-                }
-            });
-        } catch (Throwable t) {
-            log("even-pages post FAILED: " + t);
-        }
-    }
-
-    /**
-     * Keep the page count a multiple of the snap unit (two-up = even): on an
-     * odd count whose last page carries CONTENT, append one blank. A trailing
-     * EMPTY page is never touched — it may be stock's drag-to-edge
-     * anticipation page (icon still in flight) or a page the user just added
-     * in edit mode; deleting it broke both flows (see §12). A lone trailing
-     * blank terminates the last pair harmlessly. Runs when 边距优化 is on
-     * (reverse alignment needs complete pairs; stock margins do not) or
-     * when the pairs opt-in (cetushome_always_pad) asks for it without
-     * margins — both off means stock paging — and never in landscape
-     * three-page mode, which pages freely (design decision). The veto of
-     * hooks 15/16 goes through the same gate (PageParity.policyActive).
-     *
-     * Re-entrancy guard: insertNewScreen can synchronously fire stock's
-     * reorderScreens, whose after-hook lands back here while the screen
-     * count still reads PRE-mutation — unguarded, that second call pads once
-     * more and the workspace gains TWO pages in one event.
-     */
-    private static void ensureEvenPages(Object workspace) {
-        try {
-            if (paddingLock) {
-                log("even-pages: re-entrant call skipped");
-                return;
-            }
-            Context app = appContext();
-            if (app == null || !wideMode(app)) {
-                return;
-            }
-            loadCfg(app);
-            // policy gate: 边距优化 or the explicit pairs opt-in; both off
-            // means stock paging, nothing padded
-            if (!PageParity.policyActive(cfgPadOpt, cfgAlwaysPad,
-                    isLandscape(modeCtx(app)), cfgLandPages)) {
-                return;
-            }
-            if ((boolean) XposedHelpers.callMethod(workspace, "isInNormalEditingMode")) {
-                return;
-            }
-            int count = (int) XposedHelpers.callMethod(workspace, "getScreenCount");
-            if (count < 1 || count % 2 == 0) {                return;
-            }
-            if (isScreenEmpty(workspace, count - 1)) {
-                log("even-pages: trailing empty page left as-is (count=" + count + ")");
-                return;
-            }
-            paddingLock = true;
-            try {
-                XposedHelpers.callMethod(workspace, "insertNewScreen", count);
-                log("even-pages: appended 1, count " + count + " -> " + (count + 1));
-                int now = (int) XposedHelpers.callMethod(workspace, "getScreenCount");
-                if (now % 2 == 1) {
-                    // never retry here — a lagged stock update is exactly how
-                    // the double-pad happened; the next trigger will fix parity
-                    log("even-pages: count still odd after fix (" + now + ")");
-                }
-            } finally {
-                paddingLock = false;
-            }
-        } catch (Throwable t) {
-            log("ensureEvenPages failed: " + t);
-        }
-    }
-
-    /** Empty (no icons/widgets) CellScreen at the given index? Failures
-     *  conservatively report non-empty so callers fall back to appending. */
-    private static boolean isScreenEmpty(Object workspace, int idx) {
-        try {
-            Object cellScreen = XposedHelpers.callMethod(workspace, "getCellScreen", idx);
-            Object layout = cellScreen == null
-                    ? null : XposedHelpers.callMethod(cellScreen, "getCellLayout");
-            return layout != null
-                    && (Integer) XposedHelpers.callMethod(layout, "getChildCount") == 0;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
 
 }

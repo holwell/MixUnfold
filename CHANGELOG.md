@@ -5,6 +5,7 @@
 [GitHub Releases](https://github.com/kirikryu/MixUnfold/releases)。
 
 ## [Unreleased]
+- 移除：偶数页补页 / 末尾空白页保护，以及「边距优化关闭时也补足双数页」开关（折叠屏右手可达性遗留）；桌面页数现在完全跟随原厂，模块不补页、不拦截原厂清理。
 - 修复：旋转能力解锁使原厂 `setWorkspaceCellPadding` 误选 rotatable 边距资源，竖屏边距被改动；现在竖屏与开关关闭时均恢复原厂边距，仅开关开启且横屏才覆盖为 0px。
 - 修复：横屏多页切回竖屏后 `CellScreen` 页宽残留为横屏值，导致第二页叠加在单页上；`Workspace.onLayout` 兜底按当前方向重设页宽。
 

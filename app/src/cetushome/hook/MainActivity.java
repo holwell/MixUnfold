@@ -41,7 +41,6 @@ public class MainActivity extends Activity {
     private static final String KEY_PAD_LAND = MainHook.KEY_PAD_LAND;
     private static final String KEY_LAND_PAGES = MainHook.KEY_LAND_PAGES;
     private static final String KEY_PAD_OPT = MainHook.KEY_PAD_OPT;
-    private static final String KEY_ALWAYS_PAD = MainHook.KEY_ALWAYS_PAD;
     private static final String KEY_LOCK_ROT = MainHook.KEY_LOCK_ROT;
     private static final String KEY_FREE_ROT = MainHook.KEY_FREE_ROT;
     private static final String KEY_MILINK_FIX = MainHook.KEY_MILINK_FIX;
@@ -49,7 +48,6 @@ public class MainActivity extends Activity {
 
     private int landPages = 3;
     private boolean padOpt = false;
-    private boolean alwaysPad = false;
     private boolean lockRot = true;
     private boolean freeRot = true;
     private boolean milinkFix = false;
@@ -60,7 +58,7 @@ public class MainActivity extends Activity {
     private TextView status;
     private Button excludeEntry;
     // promoted from buildPage locals: an imported backup repaints these
-    private Switch rotSwitch, optSwitch, alwaysPadSwitch, lockSwitch, milinkSwitch,
+    private Switch rotSwitch, optSwitch, lockSwitch, milinkSwitch,
             vpadSwitch;
     private Spinner pagesSpinner;
     /** Guard: refreshUiFromPrefs() repaints widgets without scheduleWrite(). */
@@ -88,7 +86,6 @@ public class MainActivity extends Activity {
 
         landPages = PrefsKeys.clampLandPages(read(KEY_LAND_PAGES, 3));
         padOpt = read(KEY_PAD_OPT, 0) == 1;
-        alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
         freeRot = read(KEY_FREE_ROT, 1) == 1;
         milinkFix = read(KEY_MILINK_FIX, 0) == 1;
@@ -259,33 +256,6 @@ public class MainActivity extends Activity {
         optDesc.setText("开启：仅横屏多页（一/二/三页）统一 0px 全铺满、页间无缝；竖屏始终保持原厂边距。\n"
                 + "关闭：横屏与竖屏都采用小米原版边距方案（原生边距与页缝保留）。");
         h.addView(optDesc);
-
-        // Pairs without margins: off by default, meaningful only while the
-        // margin switch above is off (reverse alignment already forces pairs).
-        alwaysPadSwitch = new Switch(this);
-        alwaysPadSwitch.setText("边距优化关闭时也补足双数页");
-        alwaysPadSwitch.setTextSize(15);
-        alwaysPadSwitch.setTextColor(cPrimary);
-        alwaysPadSwitch.setChecked(alwaysPad);
-        alwaysPadSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
-                if (refreshing) {
-                    return;
-                }
-                alwaysPad = checked;
-                scheduleWrite();
-            }
-        });
-        h.addView(alwaysPadSwitch);
-
-        TextView alwaysPadDesc = new TextView(this);
-        alwaysPadDesc.setTextSize(13);
-        alwaysPadDesc.setTextColor(cSecondary);
-        alwaysPadDesc.setPadding(dp(8), dp(2), 0, 0);
-        alwaysPadDesc.setText("边距优化开启时无需此项（补页已自动生效）。开启后："
-                + "关闭边距优化时仍把页数补成双数并保护这页空白；横屏多页模式"
-                + "（一/二/三页）始终不补页。");
-        h.addView(alwaysPadDesc);
 
         // 上下留白均衡：原厂桌面偏上（竖屏明显、横屏轻微），把图标区在
         // 「状态栏 ↔ 页面指示器」间垂直居中；与外侧边距优化（横向）互相独立
@@ -464,7 +434,6 @@ public class MainActivity extends Activity {
                 int padLand = padOpt ? 0 : 120;
                 // the exclusion key is owned by AppPickerActivity, never here
                 boolean ok = SettingsWriter.put(MainActivity.this, KEY_PAD_OPT, padOpt ? 1 : 0)
-                        & SettingsWriter.put(MainActivity.this, KEY_ALWAYS_PAD, alwaysPad ? 1 : 0)
                         & SettingsWriter.put(MainActivity.this, KEY_PAD_PORT, 120)
                         & SettingsWriter.put(MainActivity.this, KEY_PAD_LAND, padLand)
                         & SettingsWriter.put(MainActivity.this, KEY_LAND_PAGES, landPages)
@@ -669,7 +638,6 @@ public class MainActivity extends Activity {
     private void refreshUiFromPrefs() {
         landPages = PrefsKeys.clampLandPages(read(KEY_LAND_PAGES, 3));
         padOpt = read(KEY_PAD_OPT, 0) == 1;
-        alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
         lockRot = read(KEY_LOCK_ROT, 1) == 1;
         freeRot = read(KEY_FREE_ROT, 1) == 1;
         milinkFix = read(KEY_MILINK_FIX, 0) == 1;
@@ -684,9 +652,6 @@ public class MainActivity extends Activity {
             }
             if (optSwitch != null) {
                 optSwitch.setChecked(padOpt);
-            }
-            if (alwaysPadSwitch != null) {
-                alwaysPadSwitch.setChecked(alwaysPad);
             }
             if (lockSwitch != null) {
                 lockSwitch.setChecked(lockRot);

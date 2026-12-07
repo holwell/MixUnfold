@@ -21,6 +21,7 @@ final class PrefsKeys {
     static final String KEY_PAD_LAND = "cetus_home_padding_side_land";
     static final String KEY_LAND_PAGES = "cetus_home_land_pages";
     static final String KEY_PAD_OPT = "cetus_home_pad_opt";
+    /** Backup-compat only: UI/behavior removed (even-page padding). */
     static final String KEY_ALWAYS_PAD = "cetus_home_always_pad";
     static final String KEY_LOCK_ROT = "cetus_home_lockscreen_rot";
     static final String KEY_FREE_ROT = "cetus_free_rot";
@@ -57,7 +58,7 @@ final class PrefsKeys {
             KEY_ROT_EXCLUDE,
     };
 
-    /** Every user-visible config key, in backup order: the legacy eight plus
+    /** Accepted backup keys, in backup order (includes removed-but-compatible keys): legacy eight plus
      *  keys introduced later (they have no Settings.System ancestor, so they
      *  stay out of LEGACY_KEYS and the migration). */
     static final String[] CONFIG_KEYS = {
