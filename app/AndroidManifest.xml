@@ -16,7 +16,7 @@
 
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription"
-            android:value="MIX FOLD 1 (cetus): rotation unlock (launcher + unfolded lockscreen + inner-screen free rotation), per-orientation grid tuning, MiliLink resource-lock reconnect fix, with control panel" />
+            android:value="普通手机横屏桌面分页：横屏按 1/2/3 页同屏显示，边距统一 0px，同屏每页图标均可点击；含应用自由旋转与小米妙享重连修复" />
         <!-- 93：LSPosed 世代 API 版本（MilinkFix 整合时随已验证配置从 82 上调）；
              本模块目标框架即 LSPosed，旧世代的原版 Xposed/EdXposed 不在支持范围 -->
         <meta-data android:name="xposedminversion" android:value="93" />

@@ -66,7 +66,9 @@ final class PageParity {
      */
     static boolean policyActive(boolean padOpt, boolean alwaysPad,
                                 boolean landscape, int landPages) {
-        return (padOpt || alwaysPad) && !(landscape && landPages != 2);
+        // 0px landscape margins need no interlock: every landscape page
+        // count (1/2/3) pages freely. Portrait keeps the pair policy.
+        return (padOpt || alwaysPad) && !landscape;
     }
 
     /**

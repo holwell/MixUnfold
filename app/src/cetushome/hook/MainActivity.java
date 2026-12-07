@@ -37,7 +37,6 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
 
-    private static final String KEY_COLUMNS = MainHook.KEY_COLUMNS;
     private static final String KEY_PAD_PORT = MainHook.KEY_PAD_PORT;
     private static final String KEY_PAD_LAND = MainHook.KEY_PAD_LAND;
     private static final String KEY_LAND_PAGES = MainHook.KEY_LAND_PAGES;
@@ -48,7 +47,7 @@ public class MainActivity extends Activity {
     private static final String KEY_MILINK_FIX = MainHook.KEY_MILINK_FIX;
     private static final String KEY_VPAD_OPT = MainHook.KEY_VPAD_OPT;
 
-    private int cols = 3, landPages = 3;
+    private int landPages = 3;
     private boolean padOpt = false;
     private boolean alwaysPad = false;
     private boolean lockRot = true;
@@ -58,13 +57,12 @@ public class MainActivity extends Activity {
 
     private int cPrimary, cSecondary, cAccent;
 
-    private TextView colsVal, status;
+    private TextView status;
     private Button excludeEntry;
     // promoted from buildPage locals: an imported backup repaints these
     private Switch rotSwitch, optSwitch, alwaysPadSwitch, lockSwitch, milinkSwitch,
             vpadSwitch;
     private Spinner pagesSpinner;
-    private SeekBar colsBar;
     /** Guard: refreshUiFromPrefs() repaints widgets without scheduleWrite(). */
     private boolean refreshing;
 
@@ -88,7 +86,6 @@ public class MainActivity extends Activity {
         // the first read below.
         MixPrefs.ensureMigrated(this);
 
-        cols = read(KEY_COLUMNS, 3);
         landPages = PrefsKeys.clampLandPages(read(KEY_LAND_PAGES, 3));
         padOpt = read(KEY_PAD_OPT, 0) == 1;
         alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
@@ -138,7 +135,7 @@ public class MainActivity extends Activity {
         h.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("MIX FOLD 1 桌面增强 · LSPosed 模块");
+        sub.setText("普通手机横屏桌面分页 · LSPosed 模块");
         sub.setTextSize(13);
         sub.setTextColor(cSecondary);
         h.addView(sub);
@@ -147,7 +144,7 @@ public class MainActivity extends Activity {
 
         // ---- 内屏自由旋转 ------------------------------------------------
         TextView rotName = new TextView(this);
-        rotName.setText("内屏自由旋转");
+        rotName.setText("应用自由旋转");
         rotName.setTextColor(cPrimary);
         rotName.setTextSize(15);
         h.addView(rotName);
@@ -172,12 +169,10 @@ public class MainActivity extends Activity {
         rotDesc.setTextSize(13);
         rotDesc.setTextColor(cSecondary);
         rotDesc.setPadding(dp(8), dp(2), 0, 0);
-        rotDesc.setText("开启：内屏展开时所有应用跟随系统自动旋转"
-                + "（含原生锁定方向的应用），变更即时生效，无需重启；"
-                + "内外屏的旋转锁分别设置，外屏默认锁竖屏。\n"
-                + "重启并首次解锁后，若外屏锁定仍未生效，先展开再合盖；"
-                + "仍不生效时，在外屏的控制中心重新开启旋转锁定。\n"
-                + "相机类应用始终不参与；排除清单中的应用保持原厂方向。\n"
+        rotDesc.setText("开启：所有应用跟随系统自动旋转（含原生锁定方向的应用）"
+                + "，变更即时生效，无需重启。\n"
+                + "尊重你在控制中心设置的旋转锁；相机类应用始终不参与；"
+                + "排除清单中的应用保持原厂方向。\n"
                 + "关闭后全机恢复原厂方向行为。");
         h.addView(rotDesc);
 
@@ -205,17 +200,10 @@ public class MainActivity extends Activity {
 
         // ---- 桌面布局（原有功能，改动需重启桌面）--------------------------
         TextView homeName = new TextView(this);
-        homeName.setText("桌面布局（原有功能）");
+        homeName.setText("横屏桌面布局（改动需重启桌面）");
         homeName.setTextColor(cPrimary);
         homeName.setTextSize(15);
         h.addView(homeName);
-
-        colsVal = addSeekBar(h, "桌面单页布局列数", cols, 2, 6, new OnChange() {
-            @Override public void on(int v) {
-                cols = v;
-                scheduleWrite();
-            }
-        });
 
         TextView pagesName = new TextView(this);
         pagesName.setText("横屏页面组配置");
@@ -268,8 +256,7 @@ public class MainActivity extends Activity {
         optDesc.setTextSize(13);
         optDesc.setTextColor(cSecondary);
         optDesc.setPadding(dp(8), dp(2), 0, 0);
-        optDesc.setText("开启：竖屏外侧边距固定 120px；横屏按页面组适配——一页 0px、两页 280px、"
-                + "三页 0px（单页/三页铺满、页间无缝）。\n"
+        optDesc.setText("开启：横屏多页（一/二/三页）统一 0px 全铺满、页间无缝；竖屏外侧边距 120px。\n"
                 + "关闭：采用小米原版边距方案（原生边距与页缝保留）。");
         h.addView(optDesc);
 
@@ -296,8 +283,8 @@ public class MainActivity extends Activity {
         alwaysPadDesc.setTextColor(cSecondary);
         alwaysPadDesc.setPadding(dp(8), dp(2), 0, 0);
         alwaysPadDesc.setText("边距优化开启时无需此项（补页已自动生效）。开启后："
-                + "关闭边距优化时仍把页数补成双数并保护这页空白；横屏一页/三页模式"
-                + "始终不补（每组 1/3 页，补双数与翻页分组无关）。");
+                + "关闭边距优化时仍把页数补成双数并保护这页空白；横屏多页模式"
+                + "（一/二/三页）始终不补页。");
         h.addView(alwaysPadDesc);
 
         // 上下留白均衡：原厂桌面偏上（竖屏明显、横屏轻微），把图标区在
@@ -322,10 +309,10 @@ public class MainActivity extends Activity {
         vpadDesc.setTextSize(13);
         vpadDesc.setTextColor(cSecondary);
         vpadDesc.setPadding(dp(8), dp(2), 0, 0);
-        vpadDesc.setText("原厂桌面（内外屏横竖屏）整体偏上：状态栏到首行"
+        vpadDesc.setText("原厂桌面（横竖屏）整体偏上：状态栏到首行"
                 + "图标太近，末行文字到页面指示器却很远。开启后按实时网格"
                 + "求解顶部留白，两段距离光学均衡（图标重心偏上，整体略下沉）。"
-                + "不改行距、列数与行数；分屏不参与。需在"
+                + "不改行距与行数；分屏不参与。需在"
                 + "「重启系统桌面」后生效。");
         h.addView(vpadDesc);
 
@@ -349,10 +336,9 @@ public class MainActivity extends Activity {
         lockDesc.setTextSize(13);
         lockDesc.setTextColor(cSecondary);
         lockDesc.setPadding(dp(8), dp(2), 0, 0);
-        lockDesc.setText("开启：内屏展开态的锁屏跟随系统自动旋转。\n"
-                + "小米未适配 cetus 横屏锁屏，横屏锁屏可能出现布局异常；"
-                + "关闭并重启系统界面即恢复原版。\n"
-                + "折叠态外屏锁屏始终为竖屏，不受此开关影响。");
+        lockDesc.setText("开启：锁屏跟随系统自动旋转，横屏下也可显示。\n"
+                + "部分机型未适配横屏锁屏，可能出现布局异常；"
+                + "关闭并重启系统界面即恢复原版。");
         h.addView(lockDesc);
 
         h.addView(makeGap());
@@ -475,10 +461,9 @@ public class MainActivity extends Activity {
     private void writeAllAsync() {
         new Thread(new Runnable() {
             @Override public void run() {
-                int padLand = padOpt ? (landPages == 2 ? 280 : 0) : 120;
+                int padLand = padOpt ? 0 : 120;
                 // the exclusion key is owned by AppPickerActivity, never here
-                boolean ok = SettingsWriter.put(MainActivity.this, KEY_COLUMNS, cols)
-                        & SettingsWriter.put(MainActivity.this, KEY_PAD_OPT, padOpt ? 1 : 0)
+                boolean ok = SettingsWriter.put(MainActivity.this, KEY_PAD_OPT, padOpt ? 1 : 0)
                         & SettingsWriter.put(MainActivity.this, KEY_ALWAYS_PAD, alwaysPad ? 1 : 0)
                         & SettingsWriter.put(MainActivity.this, KEY_PAD_PORT, 120)
                         & SettingsWriter.put(MainActivity.this, KEY_PAD_LAND, padLand)
@@ -682,7 +667,6 @@ public class MainActivity extends Activity {
      *  The refreshing guard keeps listeners from scheduling a write; the
      *  spinner's own equality check covers its async callback. */
     private void refreshUiFromPrefs() {
-        cols = read(KEY_COLUMNS, 3);
         landPages = PrefsKeys.clampLandPages(read(KEY_LAND_PAGES, 3));
         padOpt = read(KEY_PAD_OPT, 0) == 1;
         alwaysPad = read(KEY_ALWAYS_PAD, 0) == 1;
@@ -692,12 +676,6 @@ public class MainActivity extends Activity {
         vpadOpt = read(KEY_VPAD_OPT, 0) == 1;
         refreshing = true;
         try {
-            if (colsBar != null) {
-                colsBar.setProgress(cols - 2);
-            }
-            if (colsVal != null) {
-                colsVal.setText(String.valueOf(cols));
-            }
             if (pagesSpinner != null) {
                 pagesSpinner.setSelection(PrefsKeys.clampLandPages(landPages) - 1);
             }
@@ -813,7 +791,6 @@ public class MainActivity extends Activity {
         val.setTextSize(14);
 
         SeekBar bar = new SeekBar(this);
-        colsBar = bar; // single caller: the columns slider needs import repaint
         bar.setMax(max - min);
         bar.setProgress(value - min);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {

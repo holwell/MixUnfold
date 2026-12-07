@@ -31,31 +31,29 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * LSPosed module for com.miui.home on MIX FOLD 1 (cetus).
+ * LSPosed module for com.miui.home: ordinary-phone landscape desktop paging.
  *
  * Behavior-only changes — the platform-signed APK is never touched, so all
  * signature-level privileges stay intact:
  *
- *  1. DeviceConfig.updateRotate: stock hard-excludes cetus, leaving the
- *     unfolded home rotation-locked. Re-derive sRotatable instead — from the
- *     live launcher display, not the application context (see 1b).
+ *  1. DeviceConfig.updateRotate: keep the desktop free to follow the sensor.
+ *     Rotation is only the trigger; the page layout itself is decided by
+ *     wideMode() (landscape) in the geometry hooks.
  *  1b. DeviceConfig.isRotatable: re-derive the fold state at every read.
  *     Stock caches a process-wide static from the application-context
  *     configuration, which does not track fold transitions; after unfolding,
  *     the cover screen inherited rotatable=true and rotated too. Consumed
  *     live from the display the launcher is on right now.
- *  2. LauncherCellCountCompatDevice.shouldUseDeviceValue: force true.
- *  3. Column getters: live single column count (settings-driven).
  *  4. setWorkspaceCellPadding: tunable bezel while unfolded; DeviceProfile
  *     receives B/2 so cellWidth = (pageW - B) / columns.
  *  5. CellLayout alternating alignment: even pages pad B on the left, odd
  *     pages pad 0 — pages interlock at the seam, so cross-page column pitch
  *     equals in-page pitch while the screen edges keep the full bezel.
- *  6/7. Landscape three-page mode (cetus_home_land_pages=3): page width
- *     becomes screen/3 at creation and on every size/orientation change, so
- *     the unfolded landscape home shows three cover-style pages.
- *  8. calcGridSize: in 1/3-page mode the working width follows screen/pages.
- *  9. DeviceConfig.getCellCountX: live column count. Stock caches the count
+ *  6/7. Landscape multi-page mode (cetus_home_land_pages=1/2/3): page width
+ *     becomes screen/pages at creation and on every size/orientation change,
+ *     so a landscape phone shows one, two or three pages side by side.
+ *  8. calcGridSize: in landscape multi-page mode the working width follows
+ *     screen/pages.
  *     at process start and never re-evaluates it on rotation.
  *  10. Application.onCreate: register an in-process receiver so the module
  *     UI can cleanly restart the launcher.
@@ -89,7 +87,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *     after the DB row is gone) only in editing layout mode. A page
  *     carrying content always passes. Stock path and gate rationale:
  *     PageParity, §12.
- *  17. ItemInfo.load: runtime widget shrink. Rows authored for the stock
+
  *      4-column grid (a full-width 2x4 widget, or anything at cellX>=1)
  *      overflow the narrowed grid: CellLayout.updateCellOccupiedMarks
  *      indexes mOccupiedCell by cellX..cellX+spanX with no bounds guard,
@@ -224,7 +222,6 @@ public class MainHook implements IXposedHookLoadPackage {
 
     // process-wide config cache; refreshed by restarting the launcher
     private static volatile boolean cfgLoaded;
-    private static int cfgColumns = 3;
     private static int cfgPadPort = 120;
     private static int cfgPadLand = 120;
     private static int cfgLandPages = 3;
@@ -237,6 +234,8 @@ public class MainHook implements IXposedHookLoadPackage {
     // reorderScreens callback; the re-entrant call would read the PRE-mutation
     // screen count and pad a second time — the "two extra blank pages" bug.
     private static boolean paddingLock;
+    // Guards the onLayout page-width catch-all from recursing via requestLayout.
+    private static boolean pageWidthLock;
 
     // SystemUI-side config: the keyguard switch, read once per SystemUI
     // process (default ON); disable + restart SystemUI restores stock.
@@ -279,7 +278,6 @@ public class MainHook implements IXposedHookLoadPackage {
         if (!HookPrefs.ensureReady()) {
             return; // bridge not up yet — retry on a later hook call
         }
-        cfgColumns = readInt(ctx, KEY_COLUMNS, 3);
         cfgPadPort = readInt(ctx, KEY_PAD_PORT, 120);
         cfgPadLand = readInt(ctx, KEY_PAD_LAND, 120);
         cfgLandPages = PrefsKeys.clampLandPages(readInt(ctx, KEY_LAND_PAGES, 3));
@@ -287,11 +285,11 @@ public class MainHook implements IXposedHookLoadPackage {
         cfgAlwaysPad = readInt(ctx, KEY_ALWAYS_PAD, 0) == 1;
         cfgVpadOpt = readInt(ctx, KEY_VPAD_OPT, 0) == 1;
         cfgLoaded = true;
-        log("config loaded: columns=" + cfgColumns + " padPort=" + cfgPadPort
+        log("config loaded: padPort=" + cfgPadPort
                 + " padLand=" + cfgPadLand + " landPages=" + cfgLandPages
                 + " padOpt=" + cfgPadOpt + " alwaysPad=" + cfgAlwaysPad
                 + " vpadOpt=" + cfgVpadOpt
-                + " source=" + (HookPrefs.contains(KEY_COLUMNS) ? "prefs" : "legacy/default"));
+                + " source=" + (HookPrefs.contains(KEY_PAD_PORT) ? "prefs" : "legacy/default"));
     }
 
     /** Keyguard switch for the SystemUI process, read once from the shade
@@ -308,6 +306,44 @@ public class MainHook implements IXposedHookLoadPackage {
         lockRotCfgLoaded = true;
         log("systemui config loaded: lockRot=" + cfgLockRot
                 + " source=" + (HookPrefs.contains(KEY_LOCK_ROT) ? "prefs" : "legacy/default"));
+    }
+
+    /**
+     * Re-assert every CellScreen's width for the live orientation, using the
+     * workspace's own measured width as truth. DeviceConfig.getScreenWidth()
+     * can be stale mid-rotation, which left landscape page widths (1280 =
+     * screen/3) applied in portrait and overlapped page 2 on page 1.
+     * Landscape: width/pages; portrait: full width (single page).
+     */
+    private static void reapplyPageWidths(Object workspace, Context ctx) {
+        if (workspace == null || pageWidthLock) {
+            return;
+        }
+        pageWidthLock = true;
+        try {
+            int base = ((android.view.View) workspace).getWidth();
+            if (base <= 0) {
+                base = (Integer) XposedHelpers.callStaticMethod(dcCls, "getScreenWidth");
+            }
+            int pages = isLandscape(modeCtx(ctx)) ? cfgLandPages : 1;
+            int pageW = base / pages;
+            int count = (Integer) XposedHelpers.callMethod(workspace, "getScreenCount");
+            for (int i = 0; i < count; i++) {
+                View page = (View) XposedHelpers.callMethod(workspace, "getChildAt", i);
+                if (page == null) {
+                    continue;
+                }
+                ViewGroup.LayoutParams lp = page.getLayoutParams();
+                if (lp != null && lp.width != pageW) {
+                    lp.width = pageW;
+                    page.requestLayout();
+                }
+            }
+        } catch (Throwable t) {
+            log("reapplyPageWidths failed: " + t);
+        } finally {
+            pageWidthLock = false;
+        }
     }
 
     private static Context appContext() {
@@ -369,26 +405,12 @@ public class MainHook implements IXposedHookLoadPackage {
      * the stock value instead of guessing.
      */
     private static Boolean evaluateRotatable() {
-        Context ctx = launcherContext();
-        if (ctx == null) {
-            ctx = appContext();
-        }
-        if (ctx == null) {
-            return null;
-        }
-        boolean miui = unfoldedLarge(ctx);
-        try {
-            int sw = ctx.getResources().getConfiguration().smallestScreenWidthDp;
-            if (sw > 0) {
-                boolean large = sw >= 600;
-                if (large != miui) {
-                    log("fold-state disagree: miui=" + miui + " sw=" + sw + "dp -> " + large);
-                }
-                return large;
-            }
-        } catch (Throwable ignored) {
-        }
-        return miui;
+        // Ordinary-phone target: the desktop is ALWAYS free to follow the
+        // sensor. Rotation is just the trigger; whether to lay out one page
+        // or several is decided separately by wideMode() (landscape) in the
+        // geometry hooks. Locking this to false in portrait would trap the
+        // user in portrait and make the landscape page modes unreachable.
+        return Boolean.TRUE;
     }
 
     /**
@@ -398,12 +420,12 @@ public class MainHook implements IXposedHookLoadPackage {
      * (process-start paths) falls back to MIUI's evaluator on the given
      * context, preserving pre-1.6.4 behavior.
      */
-    private static boolean onInnerScreen(Context fallbackCtx) {
-        Boolean live = evaluateRotatable();
-        if (live != null) {
-            return live;
-        }
-        return unfoldedLarge(fallbackCtx);
+    /** Layout gold standard: the live launcher is in landscape. Every
+     *  page/padding/parity/touch hook goes through this, so the whole module
+     *  agrees on what "paged landscape mode" means. No pixel threshold, no
+     *  fold detector -- rotation is the single source of truth. */
+    private static boolean wideMode(Context fallbackCtx) {
+        return isLandscape(modeCtx(fallbackCtx));
     }
 
     /**
@@ -495,7 +517,7 @@ public class MainHook implements IXposedHookLoadPackage {
      *  geometry and stock pair calibration. */
     private static boolean customPagesLandscape(Context ctx) {
         loadCfg(ctx);
-        return onInnerScreen(ctx) && isLandscape(ctx) && cfgLandPages != 2;
+        return wideMode(ctx);
     }
 
     /**
@@ -506,7 +528,9 @@ public class MainHook implements IXposedHookLoadPackage {
      */
     private static int bezelFor(Context ctx) {
         loadCfg(ctx);
-        return isLandscape(ctx) ? (cfgLandPages == 2 ? 280 : 0) : 120;
+        // One margin policy for the whole multi-page landscape family:
+        // full-bleed 0px. Portrait keeps its stock-like 120px bezel.
+        return isLandscape(ctx) ? 0 : 120;
     }
 
     // launcher-side layout helpers for hook 20, resolved once at install
@@ -523,8 +547,8 @@ public class MainHook implements IXposedHookLoadPackage {
      *  TitleTextView.onMeasure 每次测量都从 getter 重写边距，横竖切换与
      *  重绑定时序下修正会丢失，机主决定维持原厂 0dp。数值为真机 A/B
      *  调校基准，可继续改。 */
-    private static final float VPAD_BIAS_INNER_DP = 8f;
-    private static final float VPAD_BIAS_COVER_DP = 14f;
+    private static final float VPAD_BIAS_LAND_DP = 8f;
+    private static final float VPAD_BIAS_PORT_DP = 14f;
 
     private static int dipPx(Context ctx, float dp) {
         return (int) (ctx.getResources().getDisplayMetrics().density * dp + 0.5f);
@@ -587,7 +611,7 @@ public class MainHook implements IXposedHookLoadPackage {
             int contentH = iconInset + iconH + titleMargin + (int) (fm.bottom - fm.top);
             int slideBarTop = (Integer) XposedHelpers.callStaticMethod(
                     dimenUtils1xCls, "getDimensionPixelSize", ctx, "slide_bar_margin_top");
-            float biasDp = onInnerScreen(ctx) ? VPAD_BIAS_INNER_DP : VPAD_BIAS_COVER_DP;
+            float biasDp = isLandscape(ctx) ? VPAD_BIAS_LAND_DP : VPAD_BIAS_PORT_DP;
             return Math.max(0,
                     (stockTop + cellH + slideBarTop - contentH - iconInset) / 2
                             + dipPx(ctx, biasDp));
@@ -674,61 +698,7 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 1b FAILED: " + t);
         }
 
-        // 2. always consult device grid values
-        try {
-            final Class<?> gridBase = XposedHelpers.findClass(
-                    "com.miui.home.launcher.compat.LauncherCellCountCompatDevice", lpp.classLoader);
-            XposedHelpers.findAndHookMethod(gridBase, "shouldUseDeviceValue",
-                    Context.class, int.class, XC_MethodReplacement.returnConstant(true));
-            log("hook 2 ok: shouldUseDeviceValue -> true");
-        } catch (Throwable t) {
-            log("hook 2 FAILED: " + t);
-        }
-
-        // 3. column getters (context variant, feeds loadCellsCountConfig)
-        try {
-            final Class<?> gridBase = XposedHelpers.findClass(
-                    "com.miui.home.launcher.compat.LauncherCellCountCompatDevice", lpp.classLoader);
-            XC_MethodHook columnsHook = new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
-                    loadCfg((Context) param.args[0]);
-                    param.setResult(cfgColumns);
-                }
-            };
-            for (String name : new String[]{"getCellCountXDef", "getCellCountXMax", "getCellCountXMin"}) {
-                XposedHelpers.findAndHookMethod(gridBase, name, Context.class, columnsHook);
-            }
-            log("hook 3 ok: base column getters");
-        } catch (Throwable t) {
-            log("hook 3 FAILED: " + t);
-        }
-
-        // 3b. subclass getters
-        try {
-            XC_MethodHook columnsHook2 = new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
-                    loadCfg((Context) param.args[0]);
-                    param.setResult(cfgColumns);
-                }
-            };
-            for (String cls : new String[]{
-                    "com.miui.home.launcher.compat.LauncherCellCountCompatDeviceFold",
-                    "com.miui.home.launcher.compat.LauncherCellCountCompatDevicesCetus"}) {
-                final Class<?> c = XposedHelpers.findClass(cls, lpp.classLoader);
-                for (String name : new String[]{
-                        "getCellCountXDefFromDevice", "getCellCountXMaxFromDevice",
-                        "getCellCountXMinFromDevice"}) {
-                    XposedHelpers.findAndHookMethod(c, name, Context.class, columnsHook2);
-                }
-            }
-            log("hook 3b ok: subclass column getters");
-        } catch (Throwable t) {
-            log("hook 3b FAILED: " + t);
-        }
-
-        // 4. tunable bezel while unfolded (DeviceProfile gets B/2)
+        // 4. tunable bezel in paged mode (DeviceProfile gets B/2)
         try {
             XposedHelpers.findAndHookMethod(dcCls, "setWorkspaceCellPadding",
                     android.content.res.Resources.class, Context.class, new XC_MethodHook() {
@@ -739,7 +709,7 @@ public class MainHook implements IXposedHookLoadPackage {
                                 loadCfg(ctx);
                                 // constraint scheme OFF -> stock padding stands,
                                 // the module does not touch margins at all
-                                if (cfgPadOpt && onInnerScreen(ctx)) {
+                                if (cfgPadOpt && wideMode(ctx)) {
                                     XposedHelpers.setStaticIntField(
                                             dcCls, "sWorkspaceCellPaddingSide",
                                             bezelFor(modeCtx(ctx)) / 2);
@@ -787,7 +757,7 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 20 FAILED: " + t);
         }
 
-        // 5. alternating page alignment (unfolded only); modulo follows the
+        // 5. alternating page alignment (paged mode only); modulo follows the
         // page count of the current orientation (2 portrait / 2-3 landscape)
         try {
             final Class<?> cellLayoutCls = XposedHelpers.findClass(
@@ -812,12 +782,12 @@ public class MainHook implements IXposedHookLoadPackage {
                         loadCfg(app);
                         // alignment is part of the constraint scheme — off
                         // means stock padding and stock seams everywhere
-                        if (!cfgPadOpt || !onInnerScreen(app)) {
+                        if (!cfgPadOpt || !wideMode(app)) {
                             return;
                         }
                         Context mode = modeCtx(app);
                         int b = bezelFor(mode);
-                        int modulo = isLandscape(mode) ? cfgLandPages : 2;
+                        int modulo = isLandscape(mode) ? cfgLandPages : 1;
                         int index = (int) XposedHelpers.callMethod(workspace, "indexOfChild", cellScreen);
                         XposedHelpers.setIntField(self, "mCellPaddingLeft",
                                 index % modulo == 0 ? b : 0);
@@ -845,7 +815,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         View self = (View) (param.thisObject != null
                                 ? param.thisObject : param.getResult());
                         Context app = appContext();
-                        if (app == null || !onInnerScreen(app)) {
+                        if (app == null || !wideMode(app)) {
                             return;
                         }
                         loadCfg(app);
@@ -854,11 +824,13 @@ public class MainHook implements IXposedHookLoadPackage {
                             return;
                         }
                         int screen = (Integer) XposedHelpers.callStaticMethod(dcCls, "getScreenWidth");
-                        boolean p3 = isLandscape(modeCtx(app)) && cfgLandPages == 3;
-                        int pages = isLandscape(modeCtx(app)) ? cfgLandPages : 2;
-                        // Solve the page width against ScreenView's own snap
-                        // formula: visibleRange = (content + gap) / (child + gap).
-                        // A plain screen/pages width can round down to one page
+                        boolean multiLand = isLandscape(modeCtx(app)) && cfgLandPages > 1;
+                        int pages = isLandscape(modeCtx(app)) ? cfgLandPages : 1;
+                        // Portrait is a single full-screen page (pages=1);
+                        // landscape uses the configured group size. Solve the
+                        // width against ScreenView's own snap formula:
+                        // visibleRange = (content + gap) / (child + gap). A
+                        // plain screen/pages width can round down to one page
                         // too few, which silently keeps paging in pairs.
                         int gap = 0;
                         try {
@@ -873,7 +845,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         if (lp.width != w) {
                             lp.width = w;
                             self.requestLayout();
-                            if (p3) {
+                            if (multiLand) {
                                 try {
                                     Object ws = self.getParent();
                                     int vr = ws == null ? -1
@@ -901,7 +873,7 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 6/7 FAILED: " + t);
         }
 
-        // 8. 1/3-page mode: grid working width follows screen/pages
+        // 8. all landscape page modes: grid working width follows screen/pages
         try {
             XposedHelpers.findAndHookMethod(dcCls, "calcGridSize",
                     Context.class, boolean.class, new XC_MethodHook() {
@@ -909,9 +881,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
                             try {
                                 Context ctx = (Context) param.args[0];
-                                if (!customPagesLandscape(modeCtx(ctx))) {
-                                    return;
-                                }
+                                Context mode = modeCtx(ctx);
                                 Object profile = XposedHelpers.getStaticObjectField(
                                         dcCls, "mActiveProfile");
                                 if (profile == null) {
@@ -922,8 +892,9 @@ public class MainHook implements IXposedHookLoadPackage {
                                 // the constraint scheme is on, stock 83 else)
                                 int pad = (Integer) XposedHelpers.callStaticMethod(
                                         dcCls, "getWorkspaceCellPaddingSide");
+                                int pages = isLandscape(mode) ? cfgLandPages : 1;
                                 int bw = (Integer) XposedHelpers.callStaticMethod(
-                                        dcCls, "getScreenWidth") / cfgLandPages - 2 * pad;
+                                        dcCls, "getScreenWidth") / pages - 2 * pad;
                                 XposedHelpers.callMethod(profile, "setCellWorkingWidth", bw);
                                 XposedHelpers.callMethod(profile, "calculateCellSize", ctx);
                             } catch (Throwable t) {
@@ -931,23 +902,9 @@ public class MainHook implements IXposedHookLoadPackage {
                             }
                         }
                     });
-            log("hook 8 ok: calcGridSize 1/3-page working width");
+            log("hook 8 ok: calcGridSize landscape working width");
         } catch (Throwable t) {
             log("hook 8 FAILED: " + t);
-        }
-
-        // 9. live column count (see class doc, item 9)
-        try {
-            XposedHelpers.findAndHookMethod(dcCls, "getCellCountX", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
-                    loadCfg(appContext());
-                    param.setResult(cfgColumns);
-                }
-            });
-            log("hook 9 ok: getCellCountX live");
-        } catch (Throwable t) {
-            log("hook 9 FAILED: " + t);
         }
 
         // 10. in-process restart receiver (module UI -> clean launcher restart)
@@ -1050,9 +1007,10 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 11c FAILED: " + t);
         }
 
-        // 13. Launcher.checkDualScreen re-asserts stock page width
-        // (screen/2) on every config change, overriding hook 6/7 — re-apply
-        // the 1/3-page width after it runs.
+        // 13. Launcher.checkDualScreen re-asserts a half-screen page width on
+        // every config change, overriding hook 6/7 — re-apply the correct
+        // width after it runs in BOTH orientations: screen/pages in
+        // landscape, full screen (single page) in portrait.
         //
         // 15/16 (own block below): veto hooks on Workspace.deleteScreen /
         // removeScreen — stock prunes trailing empty pages after every
@@ -1066,27 +1024,19 @@ public class MainHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
                     try {
                         Context ctx = (Context) param.thisObject;
-                        if (!customPagesLandscape(ctx)) {
-                            return;
-                        }
                         Object workspace = XposedHelpers.getObjectField(
                                 param.thisObject, "mWorkspace");
                         if (workspace == null) {
                             return;
                         }
-                        int screen = (Integer) XposedHelpers.callStaticMethod(
-                                dcCls, "getScreenWidth");
-                        int count = (Integer) XposedHelpers.callMethod(
-                                workspace, "getScreenCount");
-                        for (int i = 0; i < count; i++) {
-                            View page = (View) XposedHelpers.callMethod(
-                                    workspace, "getChildAt", i);
-                            ViewGroup.LayoutParams lp = page.getLayoutParams();
-                            if (lp != null && lp.width != screen / cfgLandPages) {
-                                lp.width = screen / cfgLandPages;
-                                page.requestLayout();
-                            }
-                        }
+                        loadCfg(ctx);
+                        reapplyPageWidths(workspace, ctx);
+                        // The real multi-page switch: stock leaves this true
+                        // in portrait too on large-screen devices, which makes
+                        // the single full-width page scroll/lay out as a group
+                        // and overlaps page 2 on top of page 1.
+                        XposedHelpers.callMethod(workspace,
+                                "setScrollWholeScreen", isLandscape(modeCtx(ctx)));
                     } catch (Throwable t) {
                         log("dualScreen hook failed: " + t);
                     }
@@ -1096,6 +1046,88 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 13 ok: checkDualScreen width re-apply");
         } catch (Throwable t) {
             log("hook 13 FAILED: " + t);
+        }
+
+        // 13a. force the multi-page scroll switch to follow orientation.
+        // Stock checkDualScreen sets it true on large-screen devices in BOTH
+        // orientations; in portrait that lays out a group of pages and overlaps
+        // them. Landscape -> true (grouped pages), portrait -> false (single).
+        try {
+            final Class<?> wsClsScroll = XposedHelpers.findClass(
+                    "com.miui.home.launcher.ScreenView", lpp.classLoader);
+            XposedHelpers.findAndHookMethod(wsClsScroll, "setScrollWholeScreen",
+                    boolean.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                Context app = appContext();
+                                if (app == null) {
+                                    return;
+                                }
+                                param.args[0] = isLandscape(modeCtx(app));
+                            } catch (Throwable t) {
+                                log("scrollWhole hook failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 13a ok: setScrollWholeScreen follows orientation");
+        } catch (Throwable t) {
+            log("hook 13a FAILED: " + t);
+        }
+
+        // 13c. neutralise the fold-only layout mode. Stock Workspace picks
+        // mode 9 (fold edit / per-page translation) on devices MIUI flags as
+        // foldable; its getScreenLayoutX offsets each page, which overlaps the
+        // next page on top of the current one. An ordinary phone must use mode
+        // 0 (plain left-to-right pages) in every orientation.
+        try {
+            final Class<?> wsClsMode = XposedHelpers.findClass(
+                    "com.miui.home.launcher.ScreenView", lpp.classLoader);
+            XposedHelpers.findAndHookMethod(wsClsMode, "setScreenLayoutMode",
+                    int.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                int mode = (Integer) param.args[0];
+                                if (mode == 9) {
+                                    param.args[0] = 0;
+                                    log("layoutMode 9 -> 0 (fold translation off)");
+                                }
+                            } catch (Throwable t) {
+                                log("layoutMode hook failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 13c ok: fold layout mode neutralised");
+        } catch (Throwable t) {
+            log("hook 13c FAILED: " + t);
+        }
+
+        // 13d. onLayout catch-all: re-assert page widths every layout pass so
+        // a rotation can never leave stale landscape widths in portrait.
+        try {
+            final Class<?> wsClsLayout = XposedHelpers.findClass(
+                    "com.miui.home.launcher.Workspace", lpp.classLoader);
+            XposedHelpers.findAndHookMethod(wsClsLayout, "onLayout",
+                    boolean.class, int.class, int.class, int.class, int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Context app = appContext();
+                                if (app == null) {
+                                    return;
+                                }
+                                loadCfg(app);
+                                reapplyPageWidths(param.thisObject, app);
+                            } catch (Throwable t) {
+                                log("onLayout width hook failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 13d ok: onLayout page-width catch-all");
+        } catch (Throwable t) {
+            log("hook 13d FAILED: " + t);
         }
 
         // 13b. re-issue the orientation request on config changes. The
@@ -1155,6 +1187,54 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 14 FAILED: " + t);
         }
 
+        // 14b. multi-page touch: reopen hit-testing for sibling pages.
+        // Decompiled launcher 4.39.12.6889: Workspace gates every CellScreen
+        // hit-test through isIndexInCurrentScreen(getChildIndex(view)) and
+        // returns false for pages outside the mediator's current window. When
+        // when the module shows several pages on one screen (1/2/3-page
+        // landscape options), the mediator can still track a narrower range,
+        // so sibling pages never receive touch — only the first page's icons
+        // respond. Reopen the hit-test for every landscape page-count mode;
+        // the stock geometric test still rejects genuinely off-screen pages.
+        try {
+            final Class<?> wsClsTouch = XposedHelpers.findClass(
+                    "com.miui.home.launcher.Workspace", lpp.classLoader);
+            XposedHelpers.findAndHookMethod(wsClsTouch, "isIndexInCurrentScreen",
+                    int.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                Context app = appContext();
+                                if (app == null || !wideMode(modeCtx(app))
+                                        || !isLandscape(modeCtx(app))) {
+                                    return;
+                                }
+                                int idx = (Integer) param.args[0];
+                                if (idx < 0) {
+                                    return;
+                                }
+                                // Accept every page in custom-page landscape
+                                // mode. mCurrentScreenIndex (mediator) and
+                                // getChildIndex(view) can be offset by a
+                                // minus-one/recommend screen, so any window
+                                // arithmetic drops a page (page 3 in testing).
+                                // This hook is only the current-screen PRE-
+                                // filter inside needTransformedTouchPointInView;
+                                // the stock super call still does the real
+                                // geometric hit test, so an off-screen page
+                                // cannot steal a touch. Returning true simply
+                                // lets geometry decide.
+                                param.setResult(Boolean.TRUE);
+                            } catch (Throwable t) {
+                                log("hitTest 14b failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 14b ok: multi-page touch hit-test");
+        } catch (Throwable t) {
+            log("hook 14b FAILED: " + t);
+        }
+
         // 15/16. even-page veto: block removal of the trailing EMPTY page
         // when removing it would break the snap-unit parity. Non-empty
         // pages (user content) always remain removable.
@@ -1185,144 +1265,6 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 15/16 ok: even-page removal veto");
         } catch (Throwable t) {
             log("hook 15/16 FAILED: " + t);
-        }
-
-        // 17. runtime widget shrink (see class doc, item 17). ItemInfo.load
-        // is the single parse point every workspace item type funnels
-        // through (ShortcutInfo/FolderInfo/LauncherAppWidgetInfo/GadgetInfo/
-        // MaMlWidgetInfo.load all super-call it), so one after-hook covers
-        // MIUI gadgets and maml widgets too — the paths stock's own
-        // reCalculateSpan migration never touches.
-        try {
-            final Class<?> itemInfoCls = XposedHelpers.findClass(
-                    "com.miui.home.launcher.ItemInfo", lpp.classLoader);
-            XposedHelpers.findAndHookMethod(itemInfoCls, "load",
-                    Context.class, Cursor.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
-                            try {
-                                Object info = param.thisObject;
-                                // desktop items only — folder contents lay
-                                // out on their own grid and are 1x1 anyway
-                                if (XposedHelpers.getLongField(info, "container") != -100L) {
-                                    return;
-                                }
-                                Context app = appContext();
-                                if (app == null) {
-                                    return;
-                                }
-                                loadCfg(app);
-                                int countX = cfgColumns;
-                                int spanX = XposedHelpers.getIntField(info, "spanX");
-                                int cellX = XposedHelpers.getIntField(info, "cellX");
-                                if (!WidgetSpan.needsFit(spanX, cellX, countX)) {
-                                    return;
-                                }
-                                int newSpan = WidgetSpan.fitSpanX(spanX, countX);
-                                int newCell = WidgetSpan.fitCellX(cellX, newSpan, countX);
-                                XposedHelpers.setIntField(info, "spanX", newSpan);
-                                XposedHelpers.setIntField(info, "cellX", newCell);
-                                log("widget-fit: spanX " + spanX + "->" + newSpan
-                                        + " cellX " + cellX + "->" + newCell
-                                        + " type=" + XposedHelpers.getIntField(info, "itemType")
-                                        + " id=" + XposedHelpers.getLongField(info, "id"));
-                            } catch (Throwable t) {
-                                log("widget-fit hook failed: " + t);
-                            }
-                        }
-                    });
-            log("hook 17 ok: ItemInfo.load widget fit");
-        } catch (Throwable t) {
-            log("hook 17 FAILED: " + t);
-        }
-
-        // 18. fit picker-authored spans (see class doc, item 18). One
-        // choke point for every MIUI-widget add: the picker drag-out, its
-        // prepare step and the on-desktop replace flow all build the item
-        // here. The maml branch already fits its spans internally
-        // (MaMlWidgetInfo.calculateSpan); the appwidget branch overwrites
-        // them with the raw bundle values under this module's
-        // Min==live pinning — clamp whatever comes out either way.
-        try {
-            final Class<?> compatCls = XposedHelpers.findClass(
-                    "com.miui.home.launcher.widget.MIUIWidgetCompat", lpp.classLoader);
-            final Class<?> launcherCls = XposedHelpers.findClass(
-                    "com.miui.home.launcher.Launcher", lpp.classLoader);
-            XposedHelpers.findAndHookMethod(compatCls, "createItemInfo",
-                    launcherCls, android.os.Bundle.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
-                            try {
-                                Object info = param.getResult();
-                                if (info == null) {
-                                    return;
-                                }
-                                Context app = appContext();
-                                if (app == null) {
-                                    return;
-                                }
-                                loadCfg(app);
-                                int spanX = XposedHelpers.getIntField(info, "spanX");
-                                int newSpan = WidgetSpan.fitSpanX(spanX, cfgColumns);
-                                if (newSpan == spanX) {
-                                    return;
-                                }
-                                XposedHelpers.setIntField(info, "spanX", newSpan);
-                                log("widget-fit(add): spanX " + spanX + "->" + newSpan
-                                        + " type=" + XposedHelpers.getIntField(info, "itemType"));
-                            } catch (Throwable t) {
-                                log("widget-fit add hook failed: " + t);
-                            }
-                        }
-                    });
-            log("hook 18 ok: MIUIWidgetCompat.createItemInfo span fit");
-        } catch (Throwable t) {
-            log("hook 18 FAILED: " + t);
-        }
-
-        // 19. replace-path fit (see class doc, item 19). Runs BEFORE the
-        // remove+add dance, so a wrong verdict leaves the desktop exactly
-        // as it was — the silent no-op the owner reported. Only bundles
-        // whose authored spanX overflows the live grid are re-judged; the
-        // stock comparison covers everything else unchanged.
-        try {
-            final Class<?> replCls = XposedHelpers.findClass(
-                    "com.miui.home.launcher.widget.MIUIWidgetReplaceHandler", lpp.classLoader);
-            final Class<?> basicInfoCls = XposedHelpers.findClass(
-                    "com.miui.home.launcher.MIUIWidgetBasicInfo", lpp.classLoader);
-            XposedHelpers.findAndHookMethod(replCls, "canReplace",
-                    android.os.Bundle.class, basicInfoCls, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
-                            try {
-                                android.os.Bundle bundle = (android.os.Bundle) param.args[0];
-                                int authoredX = bundle.getInt("widget_span_x", -1);
-                                Context app = appContext();
-                                if (app == null || authoredX <= 0) {
-                                    return; // absent key: stock verdict stands
-                                }
-                                loadCfg(app);
-                                if (authoredX <= cfgColumns) {
-                                    return; // fits the live grid: stock comparison is sound
-                                }
-                                int fittedX = WidgetSpan.fitSpanX(authoredX, cfgColumns);
-                                Object old = param.args[1];
-                                int oldX = XposedHelpers.getIntField(old, "spanX");
-                                int authoredY = bundle.getInt("widget_span_y", -1);
-                                int oldY = XposedHelpers.getIntField(old, "spanY");
-                                boolean verdict = oldX >= fittedX && oldY >= authoredY;
-                                log("widget-fit(replace): authored spanX " + authoredX
-                                        + " fits to " + fittedX + ", old " + oldX + "x" + oldY
-                                        + " -> " + verdict);
-                                param.setResult(verdict);
-                            } catch (Throwable t) {
-                                log("widget-fit replace hook failed: " + t);
-                            }
-                        }
-                    });
-            log("hook 19 ok: MIUIWidgetReplaceHandler.canReplace fit");
-        } catch (Throwable t) {
-            log("hook 19 FAILED: " + t);
         }
 
         log("init complete");
@@ -2771,7 +2713,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 try {
                     Object ws = param.thisObject;
                     Context app = appContext();
-                    if (app == null || !onInnerScreen(app)) {
+                    if (app == null || !wideMode(app)) {
                         return;
                     }
                     loadCfg(app);
@@ -2810,7 +2752,7 @@ public class MainHook implements IXposedHookLoadPackage {
                     // shape ensureEvenPages appends; two blanks in a row are
                     // leftovers and stay stock's to clean
                     boolean predecessorEmpty = isScreenEmpty(ws, idx - 1);
-                    int modulo = isLandscape(modeCtx(app)) ? cfgLandPages : 2;
+                    int modulo = isLandscape(modeCtx(app)) ? cfgLandPages : 1;
                     if (!PageParity.breaksParity(count, idx, true, predecessorEmpty, modulo)) {
                         return; // removal keeps parity, or not a parity page
                     }
@@ -2888,7 +2830,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 return;
             }
             Context app = appContext();
-            if (app == null || !onInnerScreen(app)) {
+            if (app == null || !wideMode(app)) {
                 return;
             }
             loadCfg(app);

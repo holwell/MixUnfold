@@ -130,7 +130,7 @@ final class PrefsKeys {
      *  (a restored backup file). The hook side does no range defense, so an
      *  out-of-domain value must never be written. Bounds mirror the control
      *  panel's writable ranges; the padding keys get a deliberately loose
-     *  band — today's UI derives 0/120/280, the point is rejecting absurd
+     *  band — today's UI derives 0/120, the point is rejecting absurd
      *  values, not pinning today's UI. Unknown keys are always invalid. */
     /** Normalize a landscape page count to the UI's writable domain (1..3).
      *  Applied on every read (panel and hook), so a stale or hand-edited value
