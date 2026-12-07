@@ -5,6 +5,7 @@
 [GitHub Releases](https://github.com/kirikryu/MixUnfold/releases)。
 
 ## [Unreleased]
+- 修复：旋转能力解锁使原厂 `setWorkspaceCellPadding` 误选 rotatable 边距资源，竖屏边距被改动；现在竖屏与开关关闭时均恢复原厂边距，仅开关开启且横屏才覆盖为 0px。
 - 修复：横屏多页切回竖屏后 `CellScreen` 页宽残留为横屏值，导致第二页叠加在单页上；`Workspace.onLayout` 兜底按当前方向重设页宽。
 
 - 定位：**从折叠屏适配改为普通手机横屏分页**。宽屏判断金标准由屏幕像素宽度

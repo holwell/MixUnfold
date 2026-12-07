@@ -256,8 +256,8 @@ public class MainActivity extends Activity {
         optDesc.setTextSize(13);
         optDesc.setTextColor(cSecondary);
         optDesc.setPadding(dp(8), dp(2), 0, 0);
-        optDesc.setText("开启：横屏多页（一/二/三页）统一 0px 全铺满、页间无缝；竖屏外侧边距 120px。\n"
-                + "关闭：采用小米原版边距方案（原生边距与页缝保留）。");
+        optDesc.setText("开启：仅横屏多页（一/二/三页）统一 0px 全铺满、页间无缝；竖屏始终保持原厂边距。\n"
+                + "关闭：横屏与竖屏都采用小米原版边距方案（原生边距与页缝保留）。");
         h.addView(optDesc);
 
         // Pairs without margins: off by default, meaningful only while the

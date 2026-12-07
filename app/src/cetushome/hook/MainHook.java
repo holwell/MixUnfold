@@ -521,16 +521,96 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Effective outer bezel for the live orientation, under the constraint
-     * scheme: portrait locked at 120, landscape auto by page count
-     * (2 pages = 280, 1/3 pages = 0 full-bleed). Callers gate on cfgPadOpt —
-     * with "外侧边距优化" off the module touches no margins at all.
+     * Effective outer bezel for the live orientation. Portrait and the
+     * switch-off state always keep the stock margins restored by
+     * restoreStockPadding(); only the landscape + cfgPadOpt path overrides
+     * them with a full-bleed 0px bezel.
      */
     private static int bezelFor(Context ctx) {
         loadCfg(ctx);
         // One margin policy for the whole multi-page landscape family:
-        // full-bleed 0px. Portrait keeps its stock-like 120px bezel.
+        // full-bleed 0px. Portrait is never touched by this module.
         return isLandscape(ctx) ? 0 : 120;
+    }
+
+    /** Stock value of DeviceConfig.sRotatable before our rotation unlock. */
+    private static boolean stockRotatable(Context ctx) {
+        try {
+            Boolean fold = (Boolean) XposedHelpers.callStaticMethod(
+                    dcCls, "isInFoldDeviceLargeScreen", ctx);
+            String dev = null;
+            try {
+                Class<?> miuiBuild = XposedHelpers.findClass(
+                        "miui.os.Build", dcCls.getClassLoader());
+                dev = (String) XposedHelpers.getStaticObjectField(miuiBuild, "DEVICE");
+            } catch (Throwable ignored) {
+            }
+            if (dev == null) {
+                dev = Build.DEVICE;
+            }
+            return Boolean.TRUE.equals(fold) && !"cetus".equalsIgnoreCase(dev);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean noWordModel() {
+        try {
+            Class<?> utils = XposedHelpers.findClass(
+                    "com.miui.home.launcher.common.Utilities", dcCls.getClassLoader());
+            return Boolean.TRUE.equals(XposedHelpers.callStaticMethod(utils, "isNoWordModel"));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * DeviceConfig.setWorkspaceCellPadding() picks its dimen resources via
+     * DeviceConfig.isRotatable(), which our rotation unlock intentionally
+     * forces to true. That also rewrote portrait margins on ordinary phones.
+     * Restore the stock resource values first; the landscape 0px override
+     * is applied afterwards only when the margin switch is ON.
+     */
+    private static void restoreStockPadding(android.content.res.Resources res, Context ctx) {
+        try {
+            if (res == null || ctx == null || dcCls == null) {
+                return;
+            }
+            boolean stockRot = stockRotatable(ctx);
+            String pkg = ctx.getPackageName();
+            String sideName = stockRot
+                    ? "workspace_cell_padding_side_rotatable"
+                    : (noWordModel()
+                        ? "workspace_cell_padding_side_no_word"
+                        : "workspace_cell_padding_side");
+            int sideId = res.getIdentifier(sideName, "dimen", pkg);
+            int sidePx = sideId != 0 ? res.getDimensionPixelSize(sideId) : -1;
+            if (sideId != 0) {
+                XposedHelpers.setStaticIntField(dcCls, "sWorkspaceCellPaddingSide", sidePx);
+            }
+            String widgetName = stockRot
+                    ? "workspace_widget_cell_padding_bottom_rotatable"
+                    : "workspace_widget_cell_padding_bottom";
+            int widgetId = res.getIdentifier(widgetName, "dimen", pkg);
+            int widgetPx = widgetId != 0 ? res.getDimensionPixelSize(widgetId) : -1;
+            if (widgetId != 0) {
+                XposedHelpers.setStaticIntField(dcCls, "sWidgetCellPaddingBottom", widgetPx);
+            }
+        } catch (Throwable t) {
+            log("restoreStockPadding failed: " + t);
+        }
+    }
+
+    private static void applyLandscapeBezelOverride(Context ctx) {
+        loadCfg(ctx);
+        // Do not override before the Launcher activity exists: its fallback
+        // context can still report the previous orientation and would leave
+        // a stale 0px bezel in portrait.
+        if (cfgPadOpt && launcherContext() != null && isLandscape(modeCtx(ctx))) {
+            int halfBezel = bezelFor(modeCtx(ctx)) / 2;
+            XposedHelpers.setStaticIntField(dcCls, "sWorkspaceCellPaddingSide", halfBezel);
+            log("landscape bezel override: side=" + halfBezel);
+        }
     }
 
     // launcher-side layout helpers for hook 20, resolved once at install
@@ -698,30 +778,73 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 1b FAILED: " + t);
         }
 
-        // 4. tunable bezel in paged mode (DeviceProfile gets B/2)
+        // 4. restore stock padding first, then override only in landscape ON
         try {
             XposedHelpers.findAndHookMethod(dcCls, "setWorkspaceCellPadding",
                     android.content.res.Resources.class, Context.class, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
                             try {
+                                android.content.res.Resources res =
+                                        (android.content.res.Resources) param.args[0];
                                 Context ctx = (Context) param.args[1];
                                 loadCfg(ctx);
-                                // constraint scheme OFF -> stock padding stands,
-                                // the module does not touch margins at all
-                                if (cfgPadOpt && wideMode(ctx)) {
-                                    XposedHelpers.setStaticIntField(
-                                            dcCls, "sWorkspaceCellPaddingSide",
-                                            bezelFor(modeCtx(ctx)) / 2);
-                                }
+                                restoreStockPadding(res, ctx);
+                                applyLandscapeBezelOverride(ctx);
                             } catch (Throwable t) {
                                 log("padding hook failed: " + t);
                             }
                         }
                     });
-            log("hook 4 ok: setWorkspaceCellPadding");
+            log("hook 4 ok: setWorkspaceCellPadding stock restore + landscape override");
         } catch (Throwable t) {
             log("hook 4 FAILED: " + t);
+        }
+
+        // 4a/4b. stock callers rewrite widget bottom padding AFTER
+        // setWorkspaceCellPadding(); restore that too so portrait keeps every
+        // stock margin resource despite the rotation unlock.
+        try {
+            XposedHelpers.findAndHookMethod(dcCls, "Init",
+                    Context.class, boolean.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            try {
+                                Context ctx = (Context) param.args[0];
+                                loadCfg(ctx);
+                                restoreStockPadding(ctx.getResources(), ctx);
+                                applyLandscapeBezelOverride(ctx);
+                            } catch (Throwable t) {
+                                log("padding restore Init failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 4a ok: DeviceConfig.Init stock padding restore");
+        } catch (Throwable t) {
+            log("hook 4a FAILED: " + t);
+        }
+
+        try {
+            XposedHelpers.findAndHookMethod(dcCls, "loadScreenSize",
+                    Context.class, android.content.res.Resources.class, boolean.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            try {
+                                Context ctx = (Context) param.args[0];
+                                android.content.res.Resources res =
+                                        (android.content.res.Resources) param.args[1];
+                                loadCfg(ctx);
+                                restoreStockPadding(res, ctx);
+                                applyLandscapeBezelOverride(ctx);
+                            } catch (Throwable t) {
+                                log("padding restore loadScreenSize failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 4b ok: DeviceConfig.loadScreenSize stock padding restore");
+        } catch (Throwable t) {
+            log("hook 4b FAILED: " + t);
         }
 
         // 20. balanced top padding: CellLayout.setCellPaddingTop is the only
